@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -40,11 +41,40 @@ def _split_args(body: str) -> list[str]:
 
 
 def _num(p: str, scale: float = 1.0) -> float:
-    """'50%' -> 0.5*scale*... ; plain numbers pass through."""
+    """'50%' -> 0.5*scale ; plain numbers pass through. Rejects NaN/Inf."""
     p = p.strip()
-    if p.endswith("%"):
-        return float(p[:-1]) / 100.0 * scale
-    return float(p)
+    val = float(p[:-1]) / 100.0 * scale if p.endswith("%") else float(p)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite color component: {p!r}")
+    return val
+
+
+def _parse_hue(p: str) -> float:
+    """Parse CSS hue angle in deg (default), rad, grad, or turn into degrees."""
+    s = p.strip().lower()
+    if s.endswith("turn"):
+        val = float(s[:-4]) * 360.0
+    elif s.endswith("grad"):
+        val = float(s[:-4]) * 0.9
+    elif s.endswith("rad"):
+        val = math.degrees(float(s[:-3]))
+    elif s.endswith("deg"):
+        val = float(s[:-3])
+    else:
+        val = float(s)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite hue angle: {p!r}")
+    return val
+
+
+def _parse_alpha_token(p: str) -> int:
+    """Parse alpha argument in rgb()/hsl(): percentages are always 0..100% -> 0..255;
+    plain numbers <= 1 are 0..1 fractions and > 1 are 0..255."""
+    s = p.strip()
+    if s.endswith("%"):
+        return _clamp8(_num(s, 255.0))
+    av = _num(s, 1.0)
+    return _clamp8(av * 255.0 if av <= 1.0 else av)
 
 
 def _hsl_to_rgb(h: float, s: float, l: float) -> tuple[float, float, float]:
@@ -68,6 +98,8 @@ def _hsl_to_rgb(h: float, s: float, l: float) -> tuple[float, float, float]:
 
 
 def _clamp8(v: float) -> int:
+    if not math.isfinite(v):
+        raise ValueError(f"Non-finite color channel: {v!r}")
     return max(0, min(255, int(round(v))))
 
 
@@ -77,17 +109,21 @@ def parse_color(value: Any, theme_colors: dict[str, Any] | None = None, _depth: 
     Accepted forms:
       "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "rgb(r,g,b)", "rgba(r,g,b,a)", "hsl(h,s%,l%)",
       "hsla(h,s%,l%,a)", all CSS color names, [r, g, b] / [r, g, b, a] lists, and "$token" theme references.
-      Any string form may end with "@alpha" (0-1), e.g. "#ffffff@0.4", "$primary@0.5".
+      Any string form may end with "@alpha" (0-1 or 0%-100%), e.g. "#ffffff@0.4", "$primary@0.5".
     """
     if value is None:
         return (0, 0, 0, 0)
     if isinstance(value, (list, tuple)):
         if len(value) not in (3, 4):
             raise ValueError(f"Color list must have 3 or 4 numbers, got {value!r}")
-        r, g, b = (_clamp8(v) for v in value[:3])
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value):
+            raise ValueError(f"Color list must contain numbers only, got {value!r}")
+        r, g, b = (_clamp8(float(v)) for v in value[:3])
         a = 255
         if len(value) == 4:
             av = float(value[3])
+            if not math.isfinite(av):
+                raise ValueError(f"Non-finite alpha in color {value!r}")
             a = _clamp8(av * 255 if av <= 1 else av)
         return (r, g, b, a)
     if not isinstance(value, str):
@@ -95,10 +131,14 @@ def parse_color(value: Any, theme_colors: dict[str, Any] | None = None, _depth: 
 
     text = value.strip()
     alpha_mul = 1.0
-    if "@" in text:
+    while "@" in text:
         text, _, alpha_text = text.rpartition("@")
+        alpha_str = alpha_text.strip()
         try:
-            alpha_mul = max(0.0, min(1.0, float(alpha_text)))
+            av = float(alpha_str[:-1]) / 100.0 if alpha_str.endswith("%") else float(alpha_str)
+            if not math.isfinite(av):
+                raise ValueError("non-finite")
+            alpha_mul *= max(0.0, min(1.0, av))
         except ValueError as exc:
             raise ValueError(f"Bad alpha suffix in color {value!r}") from exc
         text = text.strip()
@@ -125,10 +165,7 @@ def parse_color(value: Any, theme_colors: dict[str, Any] | None = None, _depth: 
             raise ValueError(f"Bad rgb()/rgba() color: {value!r}")
         try:
             r, g, b = (_clamp8(_num(p, 255.0)) for p in parts[:3])
-            a = 255
-            if len(parts) == 4:
-                av = _num(parts[3], 1.0)
-                a = _clamp8(av * 255 if av <= 1 else av)
+            a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 255
         except ValueError as exc:
             raise ValueError(f"Bad rgb()/rgba() color: {value!r}") from exc
     elif (m := _HSL.match(text.lower())) is not None:
@@ -136,15 +173,12 @@ def parse_color(value: Any, theme_colors: dict[str, Any] | None = None, _depth: 
         if len(parts) not in (3, 4):
             raise ValueError(f"Bad hsl()/hsla() color: {value!r} (use hsl(h, s%, l%) or hsla(h, s%, l%, a))")
         try:
-            h = float(parts[0].removesuffix("deg"))
-            sat = max(0.0, min(1.0, _num(parts[1]) if parts[1].endswith("%") else float(parts[1]) / 100))
-            lig = max(0.0, min(1.0, _num(parts[2]) if parts[2].endswith("%") else float(parts[2]) / 100))
+            h = _parse_hue(parts[0])
+            sat = max(0.0, min(1.0, _num(parts[1]) if parts[1].endswith("%") else _num(parts[1]) / 100.0))
+            lig = max(0.0, min(1.0, _num(parts[2]) if parts[2].endswith("%") else _num(parts[2]) / 100.0))
             rf, gf, bf = _hsl_to_rgb(h, sat, lig)
             r, g, b = _clamp8(rf * 255), _clamp8(gf * 255), _clamp8(bf * 255)
-            a = 255
-            if len(parts) == 4:
-                av = _num(parts[3], 1.0)
-                a = _clamp8(av * 255 if av <= 1 else av)
+            a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 255
         except ValueError as exc:
             raise ValueError(f"Bad hsl()/hsla() color: {value!r}") from exc
     elif text.lower() in NAMED:
@@ -157,5 +191,5 @@ def parse_color(value: Any, theme_colors: dict[str, Any] | None = None, _depth: 
 
 
 def to_hex(color: RGBA) -> str:
-    r, g, b, a = color
+    r, g, b, a = (_clamp8(float(c)) for c in color)
     return f"#{r:02x}{g:02x}{b:02x}" + (f"{a:02x}" if a != 255 else "")

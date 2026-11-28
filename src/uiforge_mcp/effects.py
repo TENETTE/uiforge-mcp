@@ -198,6 +198,15 @@ def _studio_env(rx: np.ndarray, ry: np.ndarray, rz: np.ndarray, env_rot: float) 
     return bright, dark
 
 
+def _grad2d(field: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Safe 2D gradient (gy, gx) that handles 1px-wide or 1px-tall fields without raising ValueError."""
+    f = np.asarray(field, dtype=np.float32)
+    h, w = f.shape[:2]
+    gy = np.gradient(f, axis=0).astype(np.float32) if h > 1 else np.zeros_like(f)
+    gx = np.gradient(f, axis=1).astype(np.float32) if w > 1 else np.zeros_like(f)
+    return gy, gx
+
+
 def emboss(alpha: Image.Image, spec: dict, colors: dict, k: float,
            bump: np.ndarray | None = None, sdf: np.ndarray | None = None) -> Image.Image:
     """Light a shape as a 2.5D PBR-lite surface.
@@ -218,7 +227,7 @@ def emboss(alpha: Image.Image, spec: dict, colors: dict, k: float,
     hi_color = parse_color(spec.get("highlight", "#ffffff@0.7"), colors)
     sh_color = parse_color(spec.get("shadow", "#000000@0.6"), colors)
     gloss = max(0.0, float(spec.get("gloss", 0)))
-    gloss_power = max(1.0, float(spec.get("gloss_size", 0.25)) ** -1 * 8)
+    gloss_power = max(1.0, max(0.01, float(spec.get("gloss_size", 0.25))) ** -1 * 8)
     env_amt = max(0.0, float(spec.get("env", 0) or 0))
     env_rot = math.radians(float(spec.get("env_rotation", 0) or 0))
     aniso = max(0.0, min(0.95, float(spec.get("anisotropy", 0) or 0)))
@@ -249,7 +258,7 @@ def emboss(alpha: Image.Image, spec: dict, colors: dict, k: float,
         soften = float(spec.get("soften", 0.8)) * k
         if soften > 0 and profile != "pillow":
             height = blur_float(height, soften, 2).astype(np.float32)
-        gy, gx = np.gradient(height)
+        gy, gx = _grad2d(height)
         slope = np.float32(size * depth * (1.3 if profile == "machined" else 1.5))
     else:
         pad = int(math.ceil(size)) + 2
@@ -259,7 +268,7 @@ def emboss(alpha: Image.Image, spec: dict, colors: dict, k: float,
         soften = float(spec.get("soften", 0)) * k
         if soften > 0:
             height = blur_float(height, soften, 3).astype(np.float32)
-        gy_full, gx_full = np.gradient(height)
+        gy_full, gx_full = _grad2d(height)
         crop = (slice(pad, pad + h_img), slice(pad, pad + w_img))
         gx, gy = gx_full[crop], gy_full[crop]
         slope = np.float32(size * depth * (1.0 if profile == "chisel" else 1.6))
@@ -267,7 +276,7 @@ def emboss(alpha: Image.Image, spec: dict, colors: dict, k: float,
     nx = -gx * slope
     ny = -gy * slope
     if bump is not None and bump_strength > 0 and bump.shape == a.shape:
-        bgy, bgx = np.gradient(bump.astype(np.float32))
+        bgy, bgx = _grad2d(bump)
         bs = np.float32(bump_strength * 3.5 * k)
         nx = nx - bgx * bs
         ny = ny - bgy * bs
@@ -362,7 +371,7 @@ def adjust(img: Image.Image, spec: dict, colors: dict) -> Image.Image:
     contrast = float(spec.get("contrast", 0) or 0)
     if contrast:
         rgb = (rgb - np.float32(127.5)) * np.float32(max(0.0, 1.0 + contrast)) + np.float32(127.5)
-    exposure = float(spec.get("exposure", 0) or 0)
+    exposure = max(-20.0, min(20.0, float(spec.get("exposure", 0) or 0)))
     if exposure:
         rgb = rgb * np.float32(2.0 ** exposure)
     temp = float(spec.get("temperature", 0) or 0)
@@ -516,8 +525,10 @@ def apply_noise(img: Image.Image, spec, seed: int, k: float, colors: dict) -> Im
     h, w = arr.shape[:2]
     rng = np.random.default_rng(seed)
     if not isinstance(spec, dict):
-        arr[..., :3] = np.clip(arr[..., :3] + rng.normal(0, float(spec) * 128, (h, w, 1)).astype(np.float32), 0, 255)
-        return Image.fromarray(arr.astype(np.uint8), "RGBA")
+        amt = max(0.0, float(spec))
+        if amt > 0:
+            arr[..., :3] = np.clip(arr[..., :3] + rng.normal(0, amt * 128, (h, w, 1)).astype(np.float32), 0, 255)
+        return Image.fromarray(np.clip(arr + np.float32(0.5), 0, 255).astype(np.uint8), "RGBA")
     amount = max(0.0, min(1.0, float(spec.get("amount", 0.3))))
     mode = str(spec.get("mode", "mono")).lower()
     if mode not in ("mono", "duo", "multi"):
@@ -566,15 +577,17 @@ def roughen(mask: Image.Image, spec, k: float, origin: tuple[float, float]) -> I
 
 def _bilinear(arr: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     h, w = arr.shape[:2]
-    xs = np.clip(xs, np.float32(0.0), np.float32(w - 1.001))
-    ys = np.clip(ys, np.float32(0.0), np.float32(h - 1.001))
+    xs = np.clip(xs, np.float32(0.0), np.float32(max(0, w - 1)))
+    ys = np.clip(ys, np.float32(0.0), np.float32(max(0, h - 1)))
     x0 = np.floor(xs).astype(np.int32)
     y0 = np.floor(ys).astype(np.int32)
+    x1 = np.minimum(x0 + 1, max(0, w - 1))
+    y1 = np.minimum(y0 + 1, max(0, h - 1))
     fx = (xs - x0)[..., None]
     fy = (ys - y0)[..., None]
     one = np.float32(1.0)
-    a, b = arr[y0, x0], arr[y0, x0 + 1]
-    c, d = arr[y0 + 1, x0], arr[y0 + 1, x0 + 1]
+    a, b = arr[y0, x0], arr[y0, x1]
+    c, d = arr[y1, x0], arr[y1, x1]
     return (a * (one - fx) + b * fx) * (one - fy) + (c * (one - fx) + d * fx) * fy
 
 
@@ -605,13 +618,12 @@ def glass(backdrop: Image.Image, mask: Image.Image, spec, k: float, colors: dict
     soft = blur_float(m, max(1.5, depth * 0.45)).astype(np.float32) / np.float32(255.0)
     height = dome * np.float32(0.75) + soft * np.float32(0.25)
     if cv2 is not None:
-        gx = cv2.Scharr(height, cv2.CV_32F, 1, 0) * np.float32(1.0 / 32.0)
-        gy = cv2.Scharr(height, cv2.CV_32F, 0, 1) * np.float32(1.0 / 32.0)
+        gx = cv2.Scharr(height, cv2.CV_32F, 1, 0) * np.float32(1.0 / 32.0) if w > 1 else np.zeros_like(height)
+        gy = cv2.Scharr(height, cv2.CV_32F, 0, 1) * np.float32(1.0 / 32.0) if h > 1 else np.zeros_like(height)
     else:
-        gy, gx = np.gradient(height)
-    src = backdrop.convert("RGBa")
-    if frost > 0:
-        src = blur_image(src, frost / 2)
+        gy, gx = _grad2d(height)
+    # Keep working pixels strictly in premultiplied RGBa (blur_image returns straight RGBA!)
+    src = blur_image(backdrop, frost / 2).convert("RGBa") if frost > 0 else backdrop.convert("RGBa")
     arr = np.asarray(src, dtype=np.float32)
     xs = np.broadcast_to(np.arange(w, dtype=np.float32)[None, :], (h, w))
     ys = np.broadcast_to(np.arange(h, dtype=np.float32)[:, None], (h, w))
@@ -627,12 +639,16 @@ def glass(backdrop: Image.Image, mask: Image.Image, spec, k: float, colors: dict
         pb = np.float32(float(push) * (1.0 + dispersion))
         out[..., 0] = _remap_rgba(arr, (xs + gx * pr).astype(np.float32), (ys + gy * pr).astype(np.float32))[..., 0]
         out[..., 2] = _remap_rgba(arr, (xs + gx * pb).astype(np.float32), (ys + gy * pb).astype(np.float32))[..., 2]
+        # Keep dispersed premultiplied channels <= alpha so .convert("RGBA") never blows out semi-transparent halos
+        out[..., :3] = np.minimum(out[..., :3], out[..., 3:4])
     if spec.get("tint"):
         tr, tg, tb, ta = parse_color(spec["tint"], colors)
         thick = np.clip(height, np.float32(0.0), np.float32(1.0))[..., None] * np.float32(ta / 255.0)
         tint_rgb = np.array([tr / 255.0, tg / 255.0, tb / 255.0], dtype=np.float32)
         absorb = np.exp(-thick * (np.float32(1.0) - tint_rgb) * np.float32(1.4))
-        out[..., :3] = out[..., :3] * absorb + tint_rgb * np.float32(255.0) * thick * np.float32(0.22)
+        t_add = thick * np.float32(0.22)
+        out[..., :3] = out[..., :3] * absorb + tint_rgb * np.float32(255.0) * t_add
+        out[..., 3:4] = np.clip(out[..., 3:4] + (np.float32(255.0) - out[..., 3:4]) * t_add, np.float32(0.0), np.float32(255.0))
     slope = np.hypot(gx, gy) * np.float32(depth * 2.0)
     lx, ly = np.float32(math.cos(ang)), np.float32(math.sin(ang))
     dot_dir = -(gx * lx + gy * ly) * np.float32(depth * 2.1)
@@ -641,7 +657,9 @@ def glass(backdrop: Image.Image, mask: Image.Image, spec, k: float, colors: dict
     rim_opp = (np.clip(-dot_dir, np.float32(0.0), np.float32(1.0)) ** np.float32(2.6)) * edge_band * np.float32(intensity * 0.42)
     rim_fresnel = (np.clip(slope, np.float32(0.0), np.float32(1.0)) ** np.float32(2.8)) * edge_band * np.float32(fresnel * intensity * 0.65)
     glint = np.clip(rim_top + rim_opp + rim_fresnel, np.float32(0.0), np.float32(0.92))
-    out[..., :3] = out[..., :3] + glint[..., None] * (np.float32(255.0) - out[..., :3]) * (out[..., 3:4] / np.float32(255.0))
+    a_frac = out[..., 3:4] / np.float32(255.0)
+    out[..., :3] = out[..., :3] + glint[..., None] * (out[..., 3:4] - out[..., :3]) * a_frac
+    out[..., :3] = np.clip(np.minimum(out[..., :3], out[..., 3:4]), np.float32(0.0), np.float32(255.0))
     out = Image.fromarray(np.clip(out + np.float32(0.5), 0, 255).astype(np.uint8), "RGBa").convert("RGBA")
     return Image.composite(out, backdrop, mask)
 
@@ -720,15 +738,19 @@ def perspective_warp(img: Image.Image, spec: dict | float | int) -> Image.Image:
                 b_vec.append(sx)
                 A.append([0, 0, 0, dx, dy, 1, -sy * dx, -sy * dy])
                 b_vec.append(sy)
-            coeffs = np.linalg.solve(np.array(A, dtype=np.float64), np.array(b_vec, dtype=np.float64))
+            try:
+                coeffs = np.linalg.solve(np.array(A, dtype=np.float64), np.array(b_vec, dtype=np.float64))
+            except np.linalg.LinAlgError:
+                return Image.fromarray(np.clip(arr + np.float32(0.5), 0, 255).astype(np.uint8), "RGBa").convert("RGBA")
             Hinv = np.array([[coeffs[0], coeffs[1], coeffs[2]],
                              [coeffs[3], coeffs[4], coeffs[5]],
                              [coeffs[6], coeffs[7], 1.0]], dtype=np.float64)
             ys, xs = np.mgrid[0:h, 0:w].astype(np.float64)
-            denom = np.maximum(1e-6, Hinv[2, 0] * xs + Hinv[2, 1] * ys + Hinv[2, 2])
-            mx = ((Hinv[0, 0] * xs + Hinv[0, 1] * ys + Hinv[0, 2]) / denom).astype(np.float32)
-            my = ((Hinv[1, 0] * xs + Hinv[1, 1] * ys + Hinv[1, 2]) / denom).astype(np.float32)
-            valid = (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
+            raw_denom = Hinv[2, 0] * xs + Hinv[2, 1] * ys + Hinv[2, 2]
+            safe_denom = np.where(raw_denom > 1e-6, raw_denom, 1.0)
+            mx = ((Hinv[0, 0] * xs + Hinv[0, 1] * ys + Hinv[0, 2]) / safe_denom).astype(np.float32)
+            my = ((Hinv[1, 0] * xs + Hinv[1, 1] * ys + Hinv[1, 2]) / safe_denom).astype(np.float32)
+            valid = (raw_denom > 1e-6) & (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
             sampled = _bilinear(arr, np.clip(mx, 0, w - 1), np.clip(my, 0, h - 1))
             arr = np.where(valid[..., None], sampled, np.float32(0.0))
 
@@ -770,12 +792,20 @@ def project_box_perspective(
         for gy in sample_ys:
             lx, ly = gx - ox, gy - oy
             if abs(curve) >= 1e-4:
-                nx = (lx - cx) / max(1.0, cx)
-                ny = (ly - cy) / max(1.0, cy)
-                nx2 = nx * nx
-                scale_y = max(0.35, 1.0 + curve * nx2)
-                lx = cx + (nx / (1.0 + abs(curve) * 0.14 * nx2)) * cx
-                ly = cy + (ny * scale_y) * cy
+                # Exact inverse of perspective_warp's visor_curve backward map:
+                # nx_src = nx_dst * (1 + k * nx_dst^2), ny_src = ny_dst / max(0.35, 1 + curve * nx_dst^2)
+                vcx, vcy = (w - 1.0) * 0.5, (h - 1.0) * 0.5
+                nx_s = (lx - vcx) / max(1.0, vcx)
+                ny_s = (ly - vcy) / max(1.0, vcy)
+                k_c = abs(curve) * 0.14
+                nx_d = nx_s / (1.0 + k_c * nx_s * nx_s)
+                for _ in range(5):
+                    f_v = nx_d * (1.0 + k_c * nx_d * nx_d) - nx_s
+                    df_v = 1.0 + 3.0 * k_c * nx_d * nx_d
+                    nx_d -= f_v / df_v
+                scale_y = max(0.35, 1.0 + curve * nx_d * nx_d)
+                lx = vcx + nx_d * vcx
+                ly = vcy + (ny_s * scale_y) * vcy
             if abs(rx) >= 1e-4 or abs(ry) >= 1e-4 or abs(rz) >= 1e-4:
                 v = R @ np.array([lx - cx, ly - cy, 0.0], dtype=np.float64)
                 z = max(f * 0.25, f + v[2])

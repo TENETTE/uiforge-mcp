@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,11 +24,15 @@ WEIGHT_NAMES = {
 def parse_weight(weight) -> int:
     if weight is None:
         return 400
+    if isinstance(weight, bool):
+        raise ValueError(f"Unknown font weight {weight!r}. Use 100-900 or a name like 'regular', 'semibold', 'bold'.")
     if isinstance(weight, (int, float)):
-        return int(max(1, min(1000, weight)))
-    key = str(weight).lower().replace(" ", "").replace("-", "")
+        if not math.isfinite(weight):
+            raise ValueError(f"Unknown font weight {weight!r}. Use 100-900 or a name like 'regular', 'semibold', 'bold'.")
+        return int(max(1, min(1000, round(weight))))
+    key = str(weight).lower().replace(" ", "").replace("-", "").replace("_", "")
     if key.isdigit():
-        return int(key)
+        return max(1, min(1000, int(key)))
     if key in WEIGHT_NAMES:
         return WEIGHT_NAMES[key]
     raise ValueError(f"Unknown font weight {weight!r}. Use 100-900 or a name like 'regular', 'semibold', 'bold'.")
@@ -97,10 +103,13 @@ class FontLibrary:
             key = family.lower()
             entry = {"path": str(path), "style": style or "Regular", "weight": _style_weight(style or ""),
                      "italic": "italic" in (style or "").lower() or "oblique" in (style or "").lower(),
-                     "variable": variable}
-            self._index.setdefault(key, []).append(entry)
+                     "variable": variable, "source": source}
+            bucket = self._index.setdefault(key, [])
+            if not any(e["path"] == entry["path"] and e["style"] == entry["style"] for e in bucket):
+                bucket.append(entry)
             self._display.setdefault(key, family)
-            self._sources.setdefault(key, source)
+            if source == "user" or key not in self._sources:
+                self._sources[key] = source
 
     def _ensure_system(self) -> None:
         if self._system_scanned:
@@ -110,6 +119,17 @@ class FontLibrary:
             self._scan(d, "system")
 
     def rescan_user(self) -> None:
+        # Remove previously scanned user entries so deleted/moved fonts disappear and existing ones don't duplicate
+        for key in list(self._index):
+            kept = [e for e in self._index[key] if e.get("source") != "user"]
+            if kept:
+                self._index[key] = kept
+                if self._sources.get(key) == "user":
+                    self._sources[key] = kept[0].get("source", "bundled")
+            else:
+                del self._index[key]
+                self._display.pop(key, None)
+                self._sources.pop(key, None)
         if self.user_dir and self.user_dir.is_dir():
             self._scan(self.user_dir, "user")
 
@@ -139,7 +159,8 @@ class FontLibrary:
             family = "Inter"
         key = family.lower().strip()
         if os.path.isfile(family) and Path(family).suffix.lower() in FONT_EXTS:
-            return family, None, italic
+            var_w, is_slanted = _probe_font_file(family)
+            return family, (weight if var_w else None), (italic and not is_slanted)
         if key not in self._index:
             self._ensure_system()
         if key not in self._index:
@@ -159,6 +180,25 @@ class FontLibrary:
                 return e["path"], weight, faux
         best = min(pool, key=lambda e: abs(e["weight"] - weight))
         return best["path"], None, faux
+
+
+@lru_cache(maxsize=64)
+def _probe_font_file(path: str) -> tuple[bool, bool]:
+    """Return (has_weight_axis, is_italic_style) for a direct font file path."""
+    try:
+        font = ImageFont.truetype(path, 16)
+        _, style = font.getname()
+        sl = (style or "").lower()
+        is_italic = "italic" in sl or "oblique" in sl
+        variable = False
+        try:
+            axes = font.get_variation_axes()
+            variable = any(_axis_name(a) == "weight" for a in axes)
+        except Exception:
+            pass
+        return variable, is_italic
+    except Exception:
+        return False, False
 
 
 def _axis_name(axis: dict) -> str:
@@ -201,7 +241,7 @@ def missing_glyphs(font, text: str) -> list[str]:
         return []
     missing = []
     for ch in sorted(set(text)):
-        if ch.isspace():
+        if ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"):
             continue
         try:
             mask = font.getmask(ch)

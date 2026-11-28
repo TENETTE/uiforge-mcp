@@ -83,6 +83,27 @@ Box = tuple[float, float, float, float]
 
 
 
+def _merge_style_over_material(mat_style: dict, overlay: dict, cleared: set[str]) -> dict:
+    """Merge element/theme style overrides on top of an expanded material, preserving nested
+    pbr/glass/light defaults when only a subset of keys (e.g. pbr.roughness) is overridden."""
+    merged = {**mat_style, **overlay}
+    for sub in ("pbr", "glass", "light"):
+        if sub in cleared:
+            merged.pop(sub, None)
+            continue
+        if isinstance(mat_style.get(sub), dict) and isinstance(overlay.get(sub), dict):
+            sub_m = {**mat_style[sub]}
+            for sk, sv in overlay[sub].items():
+                if sv is None:
+                    sub_m.pop(sk, None)
+                else:
+                    sub_m[sk] = sv
+            merged[sub] = sub_m
+    for key in cleared:
+        merged.pop(key, None)
+    return merged
+
+
 def resolve_style(style: Any, theme: dict) -> dict:
     """Expand a style reference. ``style`` is None, a theme style name, or a dict
     (optionally with ``"use": "<theme style name>"`` as its base)."""
@@ -108,7 +129,8 @@ def resolve_style(style: Any, theme: dict) -> dict:
         out = lookup(style)
         if out.get("material"):
             from .materials import expand
-            out = {**expand(out.pop("material"), theme), **out}
+            mat_style = expand(out.pop("material"), theme)
+            out = _merge_style_over_material(mat_style, out, set())
         return out
     if not isinstance(style, dict):
         raise ValueError("style must be a theme style name or an object")
@@ -126,9 +148,8 @@ def resolve_style(style: Any, theme: dict) -> dict:
             out[key] = value
     if out.get("material"):
         from .materials import expand
-        out = {**expand(out.pop("material"), theme), **out}
-        for key in cleared:
-            out.pop(key, None)
+        mat_style = expand(out.pop("material"), theme)
+        out = _merge_style_over_material(mat_style, out, cleared)
         if "light" in cleared and "pbr" not in spec:
             out.pop("pbr", None)
     return out
@@ -346,7 +367,7 @@ def _pattern_cov(spec: dict, kind: str, size: tuple[int, int], origin: tuple[flo
         fine = rng.normal(0, 1, span * 2).astype(np.float32)
         coarse = np.repeat(rng.normal(0, 1, span // 6 + 2).astype(np.float32), 12)[: span * 2]
         streak = np.float32(0.65) * fine + np.float32(0.35) * coarse
-        idx = np.clip((ry * kf + span).astype(np.int64), 0, span * 2 - 1)
+        idx = np.floor(ry * kf).astype(np.int64) % (span * 2)
         grain = rng.normal(0, 0.25, (h, w)).astype(np.float32)
         return np.clip(np.float32(0.5) + (streak[idx] + grain) * np.float32(0.22) * amount, 0, 1)
     if kind == "hex":
@@ -484,13 +505,15 @@ def _image_fill(mask: Image.Image, spec: dict, box_px: Box, k: float) -> Image.I
     path = Path(str(spec.get("path", ""))).expanduser()
     if not path.is_file():
         raise ValueError(f"image fill: file not found: {path.resolve()} - use an absolute path (relative paths resolve against the server's working folder, not yours)")
-    key = (str(path), path.stat().st_mtime)
+    st_stat = path.stat()
+    key = (str(path), st_stat.st_mtime_ns, st_stat.st_size)
     if key in _IMAGE_CACHE:
         _IMAGE_CACHE.move_to_end(key)
     else:
         while len(_IMAGE_CACHE) >= 32:
             _IMAGE_CACHE.popitem(last=False)
-        _IMAGE_CACHE[key] = Image.open(path).convert("RGBA")
+        with Image.open(path) as _im:
+            _IMAGE_CACHE[key] = _im.convert("RGBA")
     src = _IMAGE_CACHE[key]
     w, h = mask.size
     x0, y0, x1, y1 = box_px
@@ -555,23 +578,24 @@ def load_frame(path: Path, el: dict) -> Image.Image:
     {"cols", "rows", "count"}), then crop and cutout. Cached per file version."""
     sheet = el.get("sheet")
     frame = int(math.floor(float(el.get("frame", 0) or 0)))
-    key = (str(path), path.stat().st_mtime, frame, repr(sheet), repr(el.get("crop")), repr(el.get("cutout")))
+    st_stat = path.stat()
+    key = (str(path), st_stat.st_mtime_ns, st_stat.st_size, frame, repr(sheet), repr(el.get("crop")), repr(el.get("cutout")))
     if key in _FRAMES:
         _FRAMES.move_to_end(key)
         return _FRAMES[key]
-    src = Image.open(path)
-    if sheet:
-        cols, rows = max(1, int(sheet.get("cols", 1))), max(1, int(sheet.get("rows", 1)))
-        count = max(1, min(cols * rows, int(sheet.get("count", cols * rows))))
-        i = frame % count
-        cw, ch = src.width / cols, src.height / rows
-        img = src.convert("RGBA").crop((int(round(i % cols * cw)), int(round(i // cols * ch)),
-                                         int(round((i % cols + 1) * cw)), int(round((i // cols + 1) * ch))))
-    else:
-        n = int(getattr(src, "n_frames", 1) or 1)
-        if n > 1:
-            src.seek(frame % n)
-        img = src.convert("RGBA")
+    with Image.open(path) as src:
+        if sheet:
+            cols, rows = max(1, int(sheet.get("cols", 1))), max(1, int(sheet.get("rows", 1)))
+            count = max(1, min(cols * rows, int(sheet.get("count", cols * rows))))
+            i = frame % count
+            cw, ch = src.width / cols, src.height / rows
+            img = src.convert("RGBA").crop((int(round(i % cols * cw)), int(round(i // cols * ch)),
+                                             int(round((i % cols + 1) * cw)), int(round((i // cols + 1) * ch))))
+        else:
+            n = int(getattr(src, "n_frames", 1) or 1)
+            if n > 1:
+                src.seek(frame % n)
+            img = src.convert("RGBA")
     crop = el.get("crop")
     if crop:
         try:
@@ -784,10 +808,10 @@ def composite(dst: Image.Image, src: Image.Image, ox: int, oy: int, blend: str =
         else:
             raise ValueError(f"blend must be one of {', '.join(BLENDS)}")
         pre = (one - sa) * bc * ba + (one - ba) * sc * sa + ba * sa * mixed
-        alpha = ba + sa - ba * sa
+        alpha = np.clip(ba + sa - ba * sa, np.float32(0.0), np.float32(1.0))
         safe = np.where(alpha > 0, alpha, one)
         out = np.concatenate([np.clip(pre / safe, 0, 1), alpha], axis=-1) * np.float32(255.0)
-        merged = Image.fromarray((out + np.float32(0.5)).astype(np.uint8), "RGBA")
+        merged = Image.fromarray(np.clip(out + np.float32(0.5), 0, 255).astype(np.uint8), "RGBA")
     else:
         merged = Image.alpha_composite(base, part)
     dst.paste(merged, (x0, y0))
@@ -872,11 +896,14 @@ class TextLayout:
         self._load()
         if fit_width:
             min_size = float(el.get("min_size", 8))
-            for _ in range(40):
+            fit_px = float(fit_width) * ppu
+            for _ in range(48):
                 lines = self._wrap(text, float(max_width) * ppu if max_width else None)
-                if max((w for _, w in lines), default=0) <= float(fit_width) * ppu or self.size <= min_size:
+                cur_max = max((w + ind for (_, w), ind in zip(lines, self._indents)), default=0.0)
+                if cur_max <= fit_px or self.size <= min_size:
                     break
-                self.size = max(min_size, self.size * 0.95)
+                step_ratio = min(0.95, max(0.55, (fit_px / max(1e-6, cur_max)) * 0.99))
+                self.size = max(min_size, self.size * step_ratio)
                 self._load()
         self.lines = self._wrap(text, float(max_width) * ppu if max_width else None)
         self.text = text
@@ -890,7 +917,8 @@ class TextLayout:
             if not max_width:
                 raise ValueError("max_lines needs max_width (the width the text is cut to)")
             if len(self.lines) > keep:
-                last, limit = self.lines[keep - 1][0].rstrip(), float(max_width) * ppu
+                line_indent = self._indents[keep - 1] if keep - 1 < len(self._indents) else 0.0
+                last, limit = self.lines[keep - 1][0].rstrip(), max(1.0, float(max_width) * ppu - line_indent)
                 while last and self._width(last + "\u2026") > limit:
                     last = last[:-1].rstrip()
                 self.lines = self.lines[:keep - 1] + [(last + "\u2026", self._width(last + "\u2026"))]
@@ -990,13 +1018,16 @@ class TextLayout:
 
         def at(dist: float):
             d = max(0.0, min(length, dist))
-            for (a, b), L in zip(zip(pts, pts[1:]), seg):
-                if d <= L or (a, b) == (pts[-2], pts[-1]):
-                    t = d / L if L else 0.0
-                    ux, uy = ((b[0] - a[0]) / L, (b[1] - a[1]) / L) if L else (1.0, 0.0)
-                    return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, ux, uy
+            last_u = (1.0, 0.0)
+            last_idx = len(seg) - 1
+            for idx, ((a, b), L) in enumerate(zip(zip(pts, pts[1:]), seg)):
+                if L > 1e-9:
+                    last_u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+                if d <= L or idx == last_idx:
+                    t = min(1.0, d / L) if L > 1e-9 else 0.0
+                    return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, last_u[0], last_u[1]
                 d -= L
-            return pts[-1][0], pts[-1][1], 1.0, 0.0
+            return pts[-1][0], pts[-1][1], last_u[0], last_u[1]
 
         glyphs, corners = [], []
         for ch, adv in zip(text, advances):
@@ -1013,8 +1044,12 @@ class TextLayout:
                 corners.append((gx + lx * ca - ly * sa, gy + lx * sa + ly * ca))
             s += adv + self.spacing * ppu
         self.arc = glyphs
-        xs, ys = [q[0] for q in corners], [q[1] for q in corners]
-        self.box_px = (min(xs), min(ys), max(xs), max(ys))
+        if corners:
+            xs, ys = [q[0] for q in corners], [q[1] for q in corners]
+            self.box_px = (min(xs), min(ys), max(xs), max(ys))
+        else:
+            px, py, _, _ = at(s)
+            self.box_px = (px, py, px, py)
 
     def color_layer(self, size: tuple[int, int], ox: float, oy: float):
         """RGBA picture of the colour emoji in this text (None when there are none)."""
@@ -1102,9 +1137,11 @@ class TextLayout:
         else:
             shift = 0.0
         Rb = R + shift if side == "outer" else R - shift
+        if Rb <= 1e-3:
+            raise ValueError("arc radius is too small for this font size and vertical anchor")
         for ch, adv in zip(text, advances):
             mid = pos + adv / 2
-            theta = math.radians(angle) + sign * mid / max(1e-6, Rb)
+            theta = math.radians(angle) + sign * mid / Rb
             gx, gy = cx * ppu + Rb * math.cos(theta), cy * ppu + Rb * math.sin(theta)
             rot = math.degrees(theta) + (90.0 if side == "outer" else -90.0)
             glyphs.append((ch, gx, gy, rot, adv))
@@ -1114,8 +1151,13 @@ class TextLayout:
                 pts.append((gx + lx * ca - ly * sa, gy + lx * sa + ly * ca))
             pos += adv + self.spacing * ppu
         self.arc = glyphs
-        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
-        self.box_px = (min(xs), min(ys), max(xs), max(ys))
+        if pts:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            self.box_px = (min(xs), min(ys), max(xs), max(ys))
+        else:
+            theta0 = math.radians(angle)
+            gx0, gy0 = cx * ppu + Rb * math.cos(theta0), cy * ppu + Rb * math.sin(theta0)
+            self.box_px = (gx0, gy0, gx0, gy0)
 
     def draw_arc(self, img: Image.Image, ox: float, oy: float, stroke_px: int = 0) -> None:
         """Draw arc-placed glyph coverage onto ``img`` (L mode) at offset (-ox, -oy)."""
@@ -1358,6 +1400,8 @@ def vector_geometry(el: dict, res: float) -> Geometry:
         g.paint_box = (cx - radius, cy - radius, cx + radius, cy + radius)
         every = int(el.get("every", 1) or 1)
         skip_every = int(el.get("skip_every", 0) or 0)
+        if every < 1 or skip_every < 0:
+            raise ValueError("ticks: every must be >= 1 and skip_every must be >= 0")
         full = abs(end - start) >= 360 - 1e-6
         major_n = every if every > 1 else skip_every
         eff_count = count - 1 if (full and major_n > 1 and count % major_n == 1 and count - 1 >= major_n) else count
@@ -1376,6 +1420,8 @@ def vector_geometry(el: dict, res: float) -> Geometry:
         g.box = (x0 - width / 2, y0 - width / 2, x1 + width / 2, y1 + width / 2)
     elif t == "path":
         scale = float(el.get("scale", 1))
+        if scale <= 0:
+            raise ValueError("path scale must be > 0")
         dx, dy = float(el.get("x", 0)), float(el.get("y", 0))
         subs = [(geo.transform(pts, scale, dx, dy), closed) for pts, closed in geo.parse_svg_path(el["d"], res * scale)]
         g.fills = [pts for pts, _ in subs if len(pts) >= 3]
@@ -1533,9 +1579,16 @@ def _line_ends(g, el: dict, pts: list, width: float, closed: bool) -> list:
             raise ValueError(f"{which} must be one of {', '.join(END_CAPS)}")
         if kind == "none":
             continue
-        tip, prev = (pts[0], pts[1]) if which == "start_cap" else (pts[-1], pts[-2])
+        if which == "start_cap":
+            tip = pts[0]
+            prev = next((p for p in pts[1:] if math.hypot(tip[0] - p[0], tip[1] - p[1]) > 1e-9), pts[1])
+        else:
+            tip = pts[-1]
+            prev = next((p for p in reversed(pts[:-1]) if math.hypot(tip[0] - p[0], tip[1] - p[1]) > 1e-9), pts[-2])
         dx, dy = tip[0] - prev[0], tip[1] - prev[1]
-        n = math.hypot(dx, dy) or 1.0
+        n = math.hypot(dx, dy)
+        if n <= 1e-9:
+            continue
         ux, uy = dx / n, dy / n
         nx, ny = -uy, ux
         bx, by = tip[0] - ux * size, tip[1] - uy * size
@@ -2134,6 +2187,7 @@ class Renderer:
             return None
         if isinstance(fill, list) and any(isinstance(f, dict) and str(f.get("type", "")).lower() == "image" for f in fill):
             return None
+        from . import gpu as _gpu
         prof = self._profile()
         payload = {
             "el": el, "st": st, "k": round(self.k, 5),
@@ -2142,11 +2196,17 @@ class Renderer:
             "cols": self.colors,
             "q": prof["quality"],
             "sp": prof.get("style_preset"),
+            "gpu": _gpu._requested_mode(),
         }
         if st.get("pbr"):
             env = self._env_cfg()
             if env:
                 payload["env"] = env
+            emap = (st["pbr"].get("env_map") if isinstance(st.get("pbr"), dict) else None) or (env.get("env_map") if env else None)
+            if emap:
+                ep = Path(str(emap)).expanduser()
+                if ep.is_file():
+                    payload["env_mtime"] = ep.stat().st_mtime_ns
         if t == "text":
             payload["txt"] = self.text_of(el)
             payload["lang"] = self.text_lang(el)
@@ -2186,7 +2246,7 @@ class Renderer:
         drop = ("scale_x", "scale_y", "flip_x", "flip_y", "clip") + (() if el["type"] == "path" else ("scale",))
         plain = {key: value for key, value in el.items() if key not in drop}
         if fx_ or fy_:
-            plain["style"] = _mirror_style(resolve_style(el.get("style"), self.theme), fx_, fy_)
+            plain["style"] = _mirror_style(st_resolved, fx_, fy_)
             if fx_ != fy_ and plain.get("rotation"):
                 plain["rotation"] = -float(plain["rotation"])
         if m == 1:
@@ -2202,8 +2262,7 @@ class Renderer:
         if ax != ay:
             layer = layer.resize((max(1, int(round(layer.width * ax / m))), max(1, int(round(layer.height * ay / m)))),
                                  Image.LANCZOS)
-        st = resolve_style(el.get("style"), self.theme)
-        pvx, pvy = self._pivot(el, self._geom_box(plain, st))
+        pvx, pvy = self._pivot(el, self._geom_box(plain, st_resolved))
         lx = (pvx * k * m - px0) * ax / m
         ly = (pvy * k * m - py0) * ay / m
         if fx_:
@@ -2219,7 +2278,11 @@ class Renderer:
             target = self._by_id.get(clip_id)
             if target is None:
                 raise ValueError(f"clip target '{clip_id}' does not exist on this canvas")
-            cm = self.shape_mask(target, (ox, oy, layer.width, layer.height))
+            cregion = (ox, oy, layer.width, layer.height)
+            if str(el.get("clip_mode", "alpha")).lower() == "luminance":
+                cm = self._luminance_mask(target, cregion)
+            else:
+                cm = self.shape_mask(target, cregion)
             layer.putalpha(ImageChops.multiply(layer.getchannel("A"), cm))
         res = (layer, ox, oy, blend)
         if ckey is not None:
@@ -2243,7 +2306,7 @@ class Renderer:
             grow = 0.0
             for sp in strokes:
                 reach = max(0.0, sp["d1"])
-                if t in ("polygon", "path") and (sp["join"] or "miter") == "miter":
+                if t in ("polygon", "path", "boolean") and (sp["join"] or "miter") == "miter":
                     reach *= sp["miter_limit"]
                 grow = max(grow, reach)
         gbox = (box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow)
@@ -2251,8 +2314,14 @@ class Renderer:
         soften, soften_prog = fxlib.blur_amount(st.get("blur"))
         feather = max(0.0, float(st.get("feather", 0) or 0))
         pad = fx.pad() + soften * 1.5 + feather * 1.5 + (max(4.0, float(el.get("size") or st.get("size") or 24) * 0.14) if t == "text" else 1)
-        if st.get("perspective") or el.get("perspective"):
+        persp_spec = st.get("perspective") or el.get("perspective")
+        if persp_spec:
             pad = max(pad, max(gbox[2] - gbox[0], gbox[3] - gbox[1]) * 0.18 + 8.0)
+            est_crop = (gbox[0] - pad, gbox[1] - pad, gbox[2] + pad, gbox[3] + pad)
+            pb = fxlib.project_box_perspective(gbox, est_crop, persp_spec)
+            extra = max(gbox[0] - pb[0], gbox[1] - pb[1], pb[2] - gbox[2], pb[3] - gbox[3], 0.0)
+            if extra > 0:
+                pad = max(pad, extra + 8.0)
         pivot = self._pivot(el, box)
         if rot:
             half = max(math.hypot(px_ - pivot[0], py_ - pivot[1])
@@ -2260,7 +2329,7 @@ class Renderer:
             cx, cy = pivot
             region = self._region((cx - half, cy - half, cx + half, cy + half), pad, clip=False)
         else:
-            region = self._region(gbox, pad, clip=clip_region)
+            region = self._region(gbox, pad, clip=(False if persp_spec else clip_region))
         if region is None:
             return None
         px0, py0, w, h = region
@@ -2629,6 +2698,7 @@ class Renderer:
             for el in els:
                 if not el.get("visible", True):
                     continue
+                el = self._nums(el)
                 st = self._nums(resolve_style(el.get("style"), self.theme))
                 pbr_spec = st.get("pbr")
                 if not pbr_spec and st.get("light"):
@@ -2661,6 +2731,14 @@ class Renderer:
                             if isinstance(fspec, dict) and str(fspec.get("type", "")).lower() == "shader":
                                 _, bump_sub = _paint_surface(sub_mask, fspec, (0, 0, sub_mask.width, sub_mask.height),
                                                              self.colors, self.k, sdf=sdf_sub, want_height=True)
+                            elif _is_fill_stack(fspec):
+                                for one in fspec:
+                                    one_s, _ = _fill_blend(one)
+                                    if isinstance(one_s, dict) and str(one_s.get("type", "")).lower() == "shader":
+                                        _, one_b = _paint_surface(sub_mask, one_s, (0, 0, sub_mask.width, sub_mask.height),
+                                                                  self.colors, self.k, sdf=sdf_sub, want_height=True)
+                                        if one_b is not None:
+                                            bump_sub = one_b
                             maps = pbr_mod.bake_pbr_maps(sub_fill, sub_mask, self._pbr_spec(pbr_spec), self.k,
                                                          bump=bump_sub, sdf=sdf_sub, normal_format=normal_format)
                             ox, oy = px0 + sb[0], py0 + sb[1]
@@ -2679,10 +2757,19 @@ class Renderer:
                 img_el, px0, py0, _ = res
                 _paste_over(albedo, img_el, px0, py0)
                 a_ch = img_el.getchannel("A")
-                flat_n = Image.merge("RGBA", (Image.new("L", img_el.size, 128), Image.new("L", img_el.size, 128),
-                                              Image.new("L", img_el.size, 255), a_ch))
-                _paste_over(normal, flat_n, px0, py0)
-                if st.get("glow") or (isinstance(el.get("style"), dict) and el["style"].get("material") in ("neon", "hologram", "energy_shield")):
+                sz_el = img_el.size
+                _paste_over(normal, Image.merge("RGBA", (Image.new("L", sz_el, 128), Image.new("L", sz_el, 128),
+                                                         Image.new("L", sz_el, 255), a_ch)), px0, py0)
+                # Stamp dielectric matte PBR channels so non-PBR elements on top of metallic surfaces don't inherit metalness
+                _paste_over(roughness, Image.merge("RGBA", (Image.new("L", sz_el, 217),) * 3 + (a_ch,)), px0, py0)
+                _paste_over(metallic, Image.merge("RGBA", (Image.new("L", sz_el, 0),) * 3 + (a_ch,)), px0, py0)
+                _paste_over(ao, Image.merge("RGBA", (Image.new("L", sz_el, 255),) * 3 + (a_ch,)), px0, py0)
+                _paste_over(height, Image.merge("RGBA", (Image.new("L", sz_el, 128),) * 3 + (a_ch,)), px0, py0)
+                _paste_over(orm, Image.merge("RGBA", (Image.new("L", sz_el, 255), Image.new("L", sz_el, 217),
+                                                      Image.new("L", sz_el, 0), a_ch)), px0, py0)
+                raw_mat = el["style"].get("material") if isinstance(el.get("style"), dict) else None
+                mat_name = (raw_mat.get("name") if isinstance(raw_mat, dict) else raw_mat)
+                if st.get("glow") or str(mat_name or "").lower() in ("neon", "hologram", "energy_shield"):
                     _paste_over(emissive, img_el, px0, py0)
 
         return {"beauty": beauty, "albedo": albedo, "normal": normal.convert("RGB"),
@@ -2996,6 +3083,8 @@ def shift_element(el: dict, dx: float, dy: float) -> None:
         el["origin"] = [float(el["origin"][0]) + dx, float(el["origin"][1]) + dy]
     if isinstance(el.get("arc"), dict) and "cx" in el["arc"]:
         el["arc"] = dict(el["arc"], cx=float(el["arc"]["cx"]) + dx, cy=float(el["arc"]["cy"]) + dy)
+    if isinstance(el.get("path"), dict) and el["path"].get("points"):
+        el["path"] = dict(el["path"], points=[[float(p[0]) + dx, float(p[1]) + dy] for p in el["path"]["points"]])
 
 
 

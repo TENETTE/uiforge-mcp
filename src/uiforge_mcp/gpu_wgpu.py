@@ -32,7 +32,24 @@ fn _hash_u32(ix: i32, iy: i32, seed: f32) -> f32 {
     return f32(h) * (1.0 / 16777216.0);
 }
 fn _fract(v: f32) -> f32 { return v - floor(v); }
-fn _mod(a: f32, b: f32) -> f32 { return a - b * floor(a / b); }
+fn _div(a: f32, b: f32) -> f32 {
+    if (b == 0.0) { return select(0.0, 1e30, a > 0.0) - select(0.0, 1e30, a < 0.0); }
+    return a / b;
+}
+fn _mod(a: f32, b: f32) -> f32 {
+    if (b == 0.0) { return 0.0; }
+    return a - b * floor(a / b);
+}
+fn _pow_op(a: f32, b: f32) -> f32 {
+    if (a == 0.0) { return select(0.0, 1.0, b == 0.0); }
+    if (a > 0.0) { return pow(a, b); }
+    if (floor(b) == b) {
+        let p: f32 = pow(-a, b);
+        let rem: f32 = abs(b - 2.0 * floor(b * 0.5));
+        return select(p, -p, rem > 0.5);
+    }
+    return 0.0;
+}
 fn _clamp01(v: f32) -> f32 { return clamp(v, 0.0, 1.0); }
 fn _step(e: f32, v: f32) -> f32 { return select(0.0, 1.0, v >= e); }
 fn _smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -197,6 +214,8 @@ def compile_wgsl_shader(tree: ast.Module, param_names: tuple[str, ...], has_sdf:
                 return f"({op})"
             if isinstance(node.op, ast.USub):
                 return f"(-({op}))"
+            if isinstance(node.op, ast.Invert):
+                return f"select(0.0, 1.0, ({op}) == 0.0)"
             return None
         if isinstance(node, ast.BinOp):
             l, r = _emit_expr(node.left), _emit_expr(node.right)
@@ -209,13 +228,17 @@ def compile_wgsl_shader(tree: ast.Module, param_names: tuple[str, ...], has_sdf:
             if isinstance(node.op, ast.Mult):
                 return f"({l} * {r})"
             if isinstance(node.op, ast.Div):
-                return f"({l} / {r})"
+                return f"_div({l}, {r})"
             if isinstance(node.op, ast.FloorDiv):
-                return f"floor({l} / {r})"
+                return f"floor(_div({l}, {r}))"
             if isinstance(node.op, ast.Mod):
                 return f"_mod({l}, {r})"
             if isinstance(node.op, ast.Pow):
-                return f"pow(max({l}, 0.0), {r})"
+                return f"_pow_op({l}, {r})"
+            if isinstance(node.op, ast.BitAnd):
+                return f"select(0.0, 1.0, (({l}) != 0.0) && (({r}) != 0.0))"
+            if isinstance(node.op, ast.BitOr):
+                return f"select(0.0, 1.0, (({l}) != 0.0) || (({r}) != 0.0))"
             return None
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             l, r = _emit_expr(node.left), _emit_expr(node.comparators[0])
@@ -228,12 +251,16 @@ def compile_wgsl_shader(tree: ast.Module, param_names: tuple[str, ...], has_sdf:
             args = [_emit_expr(a) for a in node.args]
             if any(a is None for a in args):
                 return None
-            if fn in ("sin", "cos", "tan", "asin", "acos", "atan", "abs", "exp", "floor", "ceil", "round", "sign") and len(args) == 1:
+            if fn in ("sin", "cos", "tan", "atan", "abs", "floor", "ceil", "round", "sign") and len(args) == 1:
                 return f"{fn}({args[0]})"
+            if fn in ("asin", "acos") and len(args) == 1:
+                return f"{fn}(clamp({args[0]}, -1.0, 1.0))"
+            if fn == "exp" and len(args) == 1:
+                return f"exp(clamp({args[0]}, -40.0, 40.0))"
             if fn == "sqrt" and len(args) == 1:
                 return f"sqrt(max({args[0]}, 0.0))"
             if fn == "log" and len(args) == 1:
-                return f"log(max({args[0]}, 1e-12))"
+                return f"log(max({args[0]}, 1e-7))"
             if fn == "fract" and len(args) == 1:
                 return f"_fract({args[0]})"
             if fn == "atan2" and len(args) == 2:
@@ -249,6 +276,8 @@ def compile_wgsl_shader(tree: ast.Module, param_names: tuple[str, ...], has_sdf:
             if fn == "clamp":
                 if len(args) == 1:
                     return f"_clamp01({args[0]})"
+                if len(args) == 2:
+                    return f"clamp({args[0]}, {args[1]}, 1.0)"
                 if len(args) == 3:
                     return f"clamp({args[0]}, {args[1]}, {args[2]})"
             if fn == "mix" and len(args) == 3:
@@ -281,26 +310,40 @@ def compile_wgsl_shader(tree: ast.Module, param_names: tuple[str, ...], has_sdf:
 
     stmts: list[str] = []
     for stmt in tree.body:
-        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+        if isinstance(stmt, ast.Expr):
+            if _emit_expr(stmt.value) is None:
+                return None
+            continue
+        if not isinstance(stmt, ast.Assign) or not all(isinstance(t, ast.Name) for t in stmt.targets):
             return None
-        name = stmt.targets[0].id
         expr = _emit_expr(stmt.value)
         if expr is None:
             return None
-        if name not in declared:
-            stmts.append(f"    var {_var(name)}: f32 = {expr};")
-            declared.add(name)
+        first_name = stmt.targets[0].id
+        if first_name not in declared:
+            stmts.append(f"    var {_var(first_name)}: f32 = {expr};")
+            declared.add(first_name)
         else:
-            stmts.append(f"    {_var(name)} = {expr};")
-        known.add(name)
-        out_vars.add(name)
+            stmts.append(f"    {_var(first_name)} = {expr};")
+        known.add(first_name)
+        out_vars.add(first_name)
+        for tgt in stmt.targets[1:]:
+            name = tgt.id
+            if name not in declared:
+                stmts.append(f"    var {_var(name)}: f32 = {_var(first_name)};")
+                declared.add(name)
+            else:
+                stmts.append(f"    {_var(name)} = {_var(first_name)};")
+            known.add(name)
+            out_vars.add(name)
 
     if not {"r", "g", "b"} <= out_vars:
         return None
 
     param_loads = "\n".join(f"    var {_var(p)}: f32 = params[{idx}u];" for idx, p in enumerate(param_names))
     a_expr = _var("a") if "a" in out_vars else "1.0"
-    h_expr = _var("height") if ("height" in out_vars and want_height) else "-1.0"
+    has_height_out = "height" in out_vars and want_height
+    h_expr = f"clamp({_var('height')}, 0.0, 1.0)" if has_height_out else "0.0"
     d_load = "sdf_buf[idx]" if has_sdf else "min(min(v_x, v_w - v_x), min(v_y, v_h - v_y))"
     edge_load = "clamp(v_d / max(1.0, min(v_w, v_h) * 0.25), 0.0, 1.0)"
     wgsl = f"""
@@ -356,24 +399,33 @@ def eval_shader(tree: ast.Module, size: tuple[int, int], box_px: tuple[float, fl
         return None
     import wgpu
     w, h = size
+    if w <= 0 or h <= 0:
+        return np.zeros((max(0, h), max(0, w), 4), dtype=np.float32), None
     x0, y0, x1, y1 = box_px
     bw, bh = max(1e-6, float(x1 - x0)), max(1e-6, float(y1 - y0))
     n_pix = w * h
+    has_height_var = want_height and any(
+        isinstance(t, ast.Name) and t.id == "height"
+        for st in tree.body if isinstance(st, ast.Assign) for t in st.targets
+    )
 
     with _LOCK:
         ckey = (wgsl, 1 if has_sdf else 0)
         cached = _PIPELINE_CACHE.get(ckey)
         if cached is None:
-            bgl = dev.create_bind_group_layout(entries=[
-                {"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-                {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-                {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-                {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-                {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-            ])
-            playout = dev.create_pipeline_layout(bind_group_layouts=[bgl])
-            mod = dev.create_shader_module(code=wgsl)
-            pipe = dev.create_compute_pipeline(layout=playout, compute={"module": mod, "entry_point": "main"})
+            try:
+                bgl = dev.create_bind_group_layout(entries=[
+                    {"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
+                    {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
+                    {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
+                    {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
+                    {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
+                ])
+                playout = dev.create_pipeline_layout(bind_group_layouts=[bgl])
+                mod = dev.create_shader_module(code=wgsl)
+                pipe = dev.create_compute_pipeline(layout=playout, compute={"module": mod, "entry_point": "main"})
+            except Exception:
+                return None
             if len(_PIPELINE_CACHE) > 96:
                 _PIPELINE_CACHE.clear()
             _PIPELINE_CACHE[ckey] = (pipe, bgl)
@@ -391,30 +443,33 @@ def eval_shader(tree: ast.Module, size: tuple[int, int], box_px: tuple[float, fl
         h_nbytes = n_pix * 4
         b_out = dev.create_buffer(size=out_nbytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
         b_h = dev.create_buffer(size=h_nbytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+        try:
+            bg = dev.create_bind_group(layout=bgl, entries=[
+                {"binding": 0, "resource": {"buffer": b_uni}},
+                {"binding": 1, "resource": {"buffer": b_par}},
+                {"binding": 2, "resource": {"buffer": b_sdf}},
+                {"binding": 3, "resource": {"buffer": b_out}},
+                {"binding": 4, "resource": {"buffer": b_h}},
+            ])
+            enc = dev.create_command_encoder()
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(pipe)
+            cp.set_bind_group(0, bg)
+            cp.dispatch_workgroups((w + 15) // 16, (h + 15) // 16, 1)
+            cp.end()
+            dev.queue.submit([enc.finish()])
 
-        bg = dev.create_bind_group(layout=bgl, entries=[
-            {"binding": 0, "resource": {"buffer": b_uni}},
-            {"binding": 1, "resource": {"buffer": b_par}},
-            {"binding": 2, "resource": {"buffer": b_sdf}},
-            {"binding": 3, "resource": {"buffer": b_out}},
-            {"binding": 4, "resource": {"buffer": b_h}},
-        ])
-        enc = dev.create_command_encoder()
-        cp = enc.begin_compute_pass()
-        cp.set_pipeline(pipe)
-        cp.set_bind_group(0, bg)
-        cp.dispatch_workgroups((w + 15) // 16, (h + 15) // 16, 1)
-        cp.end()
-        dev.queue.submit([enc.finish()])
-
-        raw_out = np.frombuffer(dev.queue.read_buffer(b_out), dtype=np.float32).reshape(h, w, 4)
-        rgba = np.clip(raw_out * np.float32(255.0), np.float32(0.0), np.float32(255.0)).copy()
-        height_arr = None
-        if want_height:
-            raw_h = np.frombuffer(dev.queue.read_buffer(b_h), dtype=np.float32).reshape(h, w)
-            if raw_h[0, 0] >= -0.5:
-                height_arr = np.clip(raw_h.copy(), np.float32(0.0), np.float32(1.0))
-        return rgba, height_arr
+            raw_out = np.frombuffer(dev.queue.read_buffer(b_out), dtype=np.float32).reshape(h, w, 4)
+            clean_out = np.nan_to_num(raw_out, nan=0.0, posinf=1.0, neginf=0.0)
+            rgba = np.clip(clean_out * np.float32(255.0), np.float32(0.0), np.float32(255.0)).copy()
+            height_arr = None
+            if has_height_var:
+                raw_h = np.frombuffer(dev.queue.read_buffer(b_h), dtype=np.float32).reshape(h, w)
+                height_arr = np.clip(np.nan_to_num(raw_h, nan=0.0, posinf=1.0, neginf=0.0), np.float32(0.0), np.float32(1.0)).copy()
+            return rgba, height_arr
+        finally:
+            for buf in (b_uni, b_par, b_sdf, b_out, b_h):
+                buf.destroy()
 
 
 _WGSL_PBR = r"""
@@ -550,7 +605,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (p.clearcoat > 0.01) {
         let cc_d = ggx_direct(N, V, L1, vec3<f32>(2.25, 2.15, 2.0), vec3<f32>(0.0), vec3<f32>(0.045), 0.0, p.cc_rough, 0.0);
-        let cc_e = studio_ibl(R, p.cc_rough);
+        let cc_e = select(vec3<f32>(0.0), studio_ibl(R, p.cc_rough), p.env_str > 0.0);
         let cc_f = 0.045 + 0.955 * pow(1.0 - ndv, 5.0);
         col = col + (cc_d + cc_e * cc_f * 0.75) * p.clearcoat;
     }
@@ -616,9 +671,9 @@ def shade_pbr_wgpu(fields: dict[str, Any], spec: dict[str, Any]) -> np.ndarray |
             max(0.0, min(1.0, float(spec.get("clearcoat", 0.0)))),
             max(0.03, min(0.5, float(spec.get("clearcoat_roughness", 0.06)))),
             max(0.0, min(1.0, float(spec.get("sss", 0.0)))),
-            float(spec.get("env", 1.0)),
+            max(0.0, float(spec.get("env", 1.0))),
             math.cos(env_rot), math.sin(env_rot),
-            float(spec.get("exposure", 1.02)),
+            max(0.0, float(spec.get("exposure", 1.02))),
             float(spec.get("fov", 0.42)),
             aspect_k, studio_id,
         )
@@ -628,21 +683,25 @@ def shade_pbr_wgpu(fields: dict[str, Any], spec: dict[str, Any]) -> np.ndarray |
         b_m = dev.create_buffer_with_data(data=mat4.tobytes(), usage=wgpu.BufferUsage.STORAGE)
         b_e = dev.create_buffer_with_data(data=emis4.tobytes(), usage=wgpu.BufferUsage.STORAGE)
         b_out = dev.create_buffer(size=n_pix * 16, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
-
-        bg = dev.create_bind_group(layout=bgl, entries=[
-            {"binding": 0, "resource": {"buffer": b_u}},
-            {"binding": 1, "resource": {"buffer": b_a}},
-            {"binding": 2, "resource": {"buffer": b_n}},
-            {"binding": 3, "resource": {"buffer": b_m}},
-            {"binding": 4, "resource": {"buffer": b_e}},
-            {"binding": 5, "resource": {"buffer": b_out}},
-        ])
-        enc = dev.create_command_encoder()
-        cp = enc.begin_compute_pass()
-        cp.set_pipeline(pipe)
-        cp.set_bind_group(0, bg)
-        cp.dispatch_workgroups((w + 15) // 16, (h + 15) // 16, 1)
-        cp.end()
-        dev.queue.submit([enc.finish()])
-        raw = np.frombuffer(dev.queue.read_buffer(b_out), dtype=np.float32).reshape(h, w, 4)
-        return np.clip(raw * np.float32(255.0) + np.float32(0.5), 0, 255).astype(np.uint8)
+        try:
+            bg = dev.create_bind_group(layout=bgl, entries=[
+                {"binding": 0, "resource": {"buffer": b_u}},
+                {"binding": 1, "resource": {"buffer": b_a}},
+                {"binding": 2, "resource": {"buffer": b_n}},
+                {"binding": 3, "resource": {"buffer": b_m}},
+                {"binding": 4, "resource": {"buffer": b_e}},
+                {"binding": 5, "resource": {"buffer": b_out}},
+            ])
+            enc = dev.create_command_encoder()
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(pipe)
+            cp.set_bind_group(0, bg)
+            cp.dispatch_workgroups((w + 15) // 16, (h + 15) // 16, 1)
+            cp.end()
+            dev.queue.submit([enc.finish()])
+            raw = np.frombuffer(dev.queue.read_buffer(b_out), dtype=np.float32).reshape(h, w, 4)
+            clean = np.nan_to_num(raw, nan=0.0, posinf=1.0, neginf=0.0)
+            return np.clip(clean * np.float32(255.0) + np.float32(0.5), 0, 255).astype(np.uint8)
+        finally:
+            for buf in (b_u, b_a, b_n, b_m, b_e, b_out):
+                buf.destroy()

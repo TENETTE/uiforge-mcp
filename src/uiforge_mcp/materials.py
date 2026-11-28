@@ -203,9 +203,9 @@ _CODE = {
                "g = mix(clamp(c_g*k), 0.76, rim*0.95); "
                "b = mix(clamp(c_b*k), 0.30, rim*0.95)"),
     "wax": ("n = fbm(x/(16*sc), y/(16*sc), 3, seed); "
-            "lip = exp(-pow((d - 7.5*sc)/(3.6*sc), 2))*0.34; "
+            "lip_d = (d - 7.5*sc)/(3.6*sc); lip = exp(-lip_d*lip_d)*0.34; "
             "rr = length((u-0.5)*w, (v-0.5)*h); cr = min(w, h)*0.27; "
-            "stamp = exp(-pow((rr - cr)/(2.8*sc), 2))*0.26; "
+            "st_d = (rr - cr)/(2.8*sc); stamp = exp(-st_d*st_d)*0.26; "
             "k = 0.78 + 0.14*n + lip*0.30 + stamp*0.24 - smoothstep(10*sc, 16*sc, d)*0.08; "
             "height = clamp(0.45 + lip*1.85 + stamp*1.35 + (n-0.5)*0.18); "
             "r = clamp(c_r*k); g = clamp(c_g*k); b = clamp(c_b*k)"),
@@ -215,7 +215,7 @@ _CODE = {
     "hologram": ("ln = 0.75+0.25*sin(y*pi/(2*sc) - t*20); n = noise(x/(40*sc)+t*3, y/(6*sc), seed)*0.3; "
                  "e = smoothstep(0, 0.12, u)*smoothstep(1, 0.88, u)*smoothstep(0, 0.12, v)*smoothstep(1, 0.88, v); "
                  "r = clamp(c_r*ln+n); g = clamp(c_g*ln+n); b = clamp(c_b*ln+n); a = clamp((0.35+0.4*ln)*(1.3-e*0.6))"),
-    "neon": ("tube = exp(-pow((d - 4.5*sc)/(2.8*sc), 2)); "
+    "neon": ("td = (d - 4.5*sc)/(2.8*sc); tube = exp(-td*td); "
              "inner = smoothstep(0, 18*sc, d); "
              "core = pow(tube, 2.2); "
              "base = 0.16 + 0.34*(1 - inner) + tube*0.75; "
@@ -426,6 +426,27 @@ def material_catalog() -> list[dict[str, Any]]:
     return out
 
 
+def _norm_color_str(color: Any) -> Any:
+    if isinstance(color, (list, tuple)):
+        from .colors import parse_color, to_hex
+        return to_hex(parse_color(color))
+    return color
+
+
+def _merge_mat_dicts(base_out: dict, overlay: dict) -> dict:
+    merged = {**base_out, **overlay}
+    for sub in ("pbr", "glass", "light"):
+        if isinstance(base_out.get(sub), dict) and isinstance(overlay.get(sub), dict):
+            sub_m = {**base_out[sub]}
+            for sk, sv in overlay[sub].items():
+                if sv is None:
+                    sub_m.pop(sk, None)
+                else:
+                    sub_m[sk] = sv
+            merged[sub] = sub_m
+    return merged
+
+
 def _own(name: str, spec: dict, custom: dict, theme: dict, depth: int) -> dict:
     """A theme material: any style keys, optionally built on another material ("material": "wood")."""
     out = dict(custom[name])
@@ -435,7 +456,7 @@ def _own(name: str, spec: dict, custom: dict, theme: dict, depth: int) -> dict:
             raise ValueError(f"material '{name}' refers to itself")
         base_spec = dict(base) if isinstance(base, dict) else {"name": base}
         base_spec.update({k: out.pop(k) for k in ("color", "scale", "seed", "t", "shine") if k in out})
-        out = {**expand(base_spec, theme, depth + 1), **out}
+        out = _merge_mat_dicts(expand(base_spec, theme, depth + 1), out)
     over = {k: v for k, v in spec.items() if k != "name"}
     fill = out.get("fill")
     if over and isinstance(fill, dict) and str(fill.get("type")).lower() == "shader":
@@ -443,14 +464,19 @@ def _own(name: str, spec: dict, custom: dict, theme: dict, depth: int) -> dict:
         for key, value in over.items():
             if key == "shine":
                 if isinstance(out.get("pbr"), dict):
-                    out["pbr"] = {**out["pbr"], "shine": value}
+                    out["pbr"] = {**out["pbr"], "shine": float(value)}
                 elif isinstance(out.get("light"), dict):
-                    out["light"] = {**out["light"], "shine": value}
+                    out["light"] = {**out["light"], "shine": float(value)}
                 continue
-            params["c" if key == "color" else "sc" if key == "scale" else key] = value
+            if key == "scale":
+                params["sc"] = max(0.05, float(value))
+            elif key == "color":
+                params["c"] = _norm_color_str(value)
+            else:
+                params[key] = value
         out["fill"] = {**fill, "params": params}
     elif "color" in over and not isinstance(fill, dict):
-        out["fill"] = over["color"]
+        out["fill"] = _norm_color_str(over["color"])
     return out
 
 
@@ -469,11 +495,11 @@ def expand(spec: Any, theme: dict | None = None, depth: int = 0) -> dict:
     if name not in _MATERIALS:
         raise ValueError(f"Unknown material '{name}'. Materials: {', '.join(sorted(custom) + NAMES)}")
     m = _MATERIALS[name]
-    color = spec.get("color", m.get("color"))
+    color = _norm_color_str(spec.get("color", m.get("color")))
     if "style" in m:
         out = dict(m["style"])
         if name == "liquid_glass" and spec.get("color"):
-            out["glass"] = {**out["glass"], "tint": spec["color"]}
+            out["glass"] = {**out["glass"], "tint": color}
         return out
     params = {"c": color, "sc": max(0.05, float(spec.get("scale", 1))), "seed": float(spec.get("seed", 1)),
               "t": float(spec.get("t", 0)), **m.get("p", {})}

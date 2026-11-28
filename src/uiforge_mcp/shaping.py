@@ -52,10 +52,14 @@ def norm_lang(lang: str | None) -> str | None:
     if not lang:
         return None
     k = str(lang).strip().replace("_", "-").lower()
-    if k in ("zh", "zh-cn", "zh-sg", "zh-hans-cn"):
+    if k in ("zh", "zh-cn", "zh-sg") or k.startswith("zh-hans"):
         return "zh-hans"
-    if k in ("zh-tw", "zh-hk", "zh-mo"):
+    if k in ("zh-tw", "zh-hk", "zh-mo") or k.startswith("zh-hant"):
         return "zh-hant"
+    if k.startswith("ja-"):
+        return "ja"
+    if k.startswith("ko-"):
+        return "ko"
     return k
 
 
@@ -112,9 +116,9 @@ class _Font:
             self.var = var
             self.font.set_variations(self.var)
         self.color = is_color_font(path)
-        self.scale = size_px / self.face.upem
+        self.scale = size_px / max(1, self.face.upem)
         ext = self.font.get_font_extents("ltr")
-        self.ascent, self.descent = ext.ascender * self.scale, -ext.descender * self.scale
+        self.ascent, self.descent = max(0.0, ext.ascender * self.scale), max(0.0, -ext.descender * self.scale)
 
 
 @lru_cache(maxsize=128)
@@ -128,7 +132,9 @@ def fallback_chain(fonts, primary_path: str | None, var_weight: int | None, weig
         p = NOTO_DIR / f"NotoSans{script}-{'Bold' if bold else 'Regular'}.ttf"
         if p.is_file():
             chain.append(_Font(str(p), None, size_px))
-    cjk = _CJK.get(lang or "", []) + [f for k, v in _CJK.items() if k != lang for f in v]
+    norm = norm_lang(lang) or ""
+    cjk_key = norm if norm in _CJK else norm.split("-")[0]
+    cjk = _CJK.get(cjk_key, []) + [f for k, v in _CJK.items() if k != cjk_key for f in v]
     for family in cjk + _SYSTEM:
         try:
             path, vw, _ = fonts.resolve(family, weight)
@@ -252,7 +258,8 @@ def _levels(text: str) -> list[int]:
         run_end = run_start + 1
         while run_end < n and levels[run_end] == lvl:
             run_end += 1
-        sor = "R" if lvl % 2 else "L"
+        prev_lvl = levels[run_start - 1] if run_start > 0 else base
+        sor = "R" if max(prev_lvl, lvl) % 2 else "L"
         next_lvl = levels[run_end] if run_end < n else base
         eor = "R" if max(lvl, next_lvl) % 2 else "L"
 
@@ -339,7 +346,68 @@ def _levels(text: str) -> list[int]:
                     levels[i] = lvl + 1
 
         run_start = run_end
+
+    # UAX #9 Rule L1: reset trailing whitespace / isolate formatting chars to paragraph base level
+    _L1_WS = {"WS", "FSI", "LRI", "RLI", "PDI"}
+    j = n - 1
+    while j >= 0 and raw_types[j] in _L1_WS:
+        levels[j] = base
+        j -= 1
+    for i, bt in enumerate(raw_types):
+        if bt in ("B", "S"):
+            levels[i] = base
+            k_i = i - 1
+            while k_i >= 0 and raw_types[k_i] in _L1_WS:
+                levels[k_i] = base
+                k_i -= 1
     return levels
+
+
+def _major_script(cp: int) -> str | None:
+    """Coarse Unicode script tag so multi-script fonts shape each script with the right HarfBuzz shaper."""
+    if 0x0590 <= cp <= 0x05FF:
+        return "Hebr"
+    if 0x0600 <= cp <= 0x06FF or 0x0750 <= cp <= 0x077F or 0x08A0 <= cp <= 0x08FF:
+        return "Arab"
+    if 0x0900 <= cp <= 0x097F:
+        return "Deva"
+    if 0x0980 <= cp <= 0x09FF:
+        return "Beng"
+    if 0x0B80 <= cp <= 0x0BFF:
+        return "Taml"
+    if 0x0E00 <= cp <= 0x0E7F:
+        return "Thai"
+    if 0x0E80 <= cp <= 0x0EFF:
+        return "Laoo"
+    if 0x1000 <= cp <= 0x109F:
+        return "Mymr"
+    if 0x1780 <= cp <= 0x17FF:
+        return "Khmr"
+    if 0x3040 <= cp <= 0x30FF:
+        return "Kana"
+    if 0xAC00 <= cp <= 0xD7AF:
+        return "Hang"
+    if _is_han(cp):
+        return "Hani"
+    if 0x0400 <= cp <= 0x052F:
+        return "Cyrl"
+    if 0x0370 <= cp <= 0x03FF:
+        return "Grek"
+    if 0x0041 <= cp <= 0x005A or 0x0061 <= cp <= 0x007A or 0x00C0 <= cp <= 0x024F or 0x1E00 <= cp <= 0x1EFF:
+        return "Latn"
+    return None
+
+
+def _script_runs(text: str) -> list[str]:
+    """Assign each character a concrete script tag, keeping Common/Inherited chars with neighbors."""
+    raw = [_major_script(ord(ch)) for ch in text]
+    cur = next((s for s in raw if s is not None), "Zyyy")
+    out: list[str] = []
+    for s in raw:
+        if s is not None:
+            cur = s
+        out.append(cur)
+    return out
 
 
 class ShapedText:
@@ -359,17 +427,21 @@ class ShapedText:
     def _pick(self, text: str) -> list[int]:
         out: list[int] = []
         prev = None
-        for ch in text:
+        for i, ch in enumerate(text):
             cp, cat = ord(ch), unicodedata.category(ch)
-            if prev is not None and (cat[0] == "M" or cat in ("Cf", "Cc")
-                                     or (cat[0] != "L" and cp in self.chain[prev].cmap)):
+            want_emoji = _is_emoji(text, i)
+            if prev is not None and not want_emoji and (
+                cat in ("Cf", "Cc")
+                or (cat[0] == "M" and cp in self.chain[prev].cmap)
+                or (cat[0] != "L" and cat[0] != "M" and cp in self.chain[prev].cmap)
+            ):
                 out.append(prev)
                 continue
             idx = None
-            if _is_emoji(text, len(out)):
-                idx = next((i for i, f in enumerate(self.chain) if f.color and cp in f.cmap), None)
+            if want_emoji:
+                idx = next((fi for fi, f in enumerate(self.chain) if f.color and cp in f.cmap), None)
             if idx is None:
-                idx = next((i for i, f in enumerate(self.chain) if cp in f.cmap), None)
+                idx = next((fi for fi, f in enumerate(self.chain) if cp in f.cmap), None)
             if idx is None:
                 if not ch.isspace() and cat not in ("Cf", "Cc"):
                     self.missing.add(ch)
@@ -391,10 +463,11 @@ class ShapedText:
             return [], 0.0
         levels = _levels(text)
         picks = self._pick(text)
+        scripts = _script_runs(text)
         runs: list[tuple[int, int, int, int]] = []
         start = 0
         for i in range(1, len(text) + 1):
-            if i == len(text) or levels[i] != levels[start] or picks[i] != picks[start]:
+            if i == len(text) or levels[i] != levels[start] or picks[i] != picks[start] or scripts[i] != scripts[start]:
                 runs.append((start, i, levels[start], picks[start]))
                 start = i
         order = list(range(len(runs)))
@@ -471,7 +544,8 @@ class ShapedText:
         spaces; shortcut: no dictionary segmentation, breaks may fall mid-word - add one if Thai ships)."""
         parts, cur = [], ""
         for ch in word:
-            joins = unicodedata.category(ch).startswith("M") or ch in "‍️"
+            prev_zwj = cur.endswith("\u200d")
+            joins = prev_zwj or unicodedata.category(ch).startswith("M") or ch in "\u200d\ufe0f\ufe0e\u200c"
             if cur and not joins and self.width((cur + ch).rstrip()) > max_px:
                 parts.append(cur)
                 cur = ch
@@ -572,7 +646,14 @@ class ShapedText:
                 scaled = crop.resize((nw, nh), Image.LANCZOS)
                 dx = int(round(x + gx + (bbox[0] - pad) * ratio))
                 dy = int(round(baseline + (bbox[1] - base_y) * ratio))
-                img.alpha_composite(scaled, (dx, dy))
+                sx0, sy0 = max(0, -dx), max(0, -dy)
+                tx0, ty0 = max(0, dx), max(0, dy)
+                cw = min(scaled.width - sx0, img.width - tx0)
+                ch = min(scaled.height - sy0, img.height - ty0)
+                if cw > 0 and ch > 0:
+                    patch_c = scaled if (sx0 == 0 and sy0 == 0 and cw == scaled.width and ch == scaled.height) else \
+                        scaled.crop((sx0, sy0, sx0 + cw, sy0 + ch))
+                    img.alpha_composite(patch_c, (tx0, ty0))
 
     def outline_polys(self, text: str, x: float, baseline: float) -> list:
         """Glyph outlines of ``text`` as polygons in pixels (text to vector paths)."""

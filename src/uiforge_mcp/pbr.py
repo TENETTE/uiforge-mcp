@@ -55,14 +55,19 @@ def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndar
 
 
 def _sobel(field: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Clean 3x3 Scharr/Sobel gradient (gx, gy) using OpenCV SIMD when available."""
+    """Clean 3x3 Scharr/Sobel gradient (gx, gy) using OpenCV SIMD when available (safe on 1px axes)."""
     f = np.ascontiguousarray(field, dtype=np.float32)
+    h, w = f.shape[:2]
+    if h == 0 or w == 0:
+        z = np.zeros_like(f)
+        return z, z
     if cv2 is not None:
-        gx = cv2.Scharr(f, cv2.CV_32F, 1, 0, scale=1.0 / 32.0, borderType=cv2.BORDER_REPLICATE)
-        gy = cv2.Scharr(f, cv2.CV_32F, 0, 1, scale=1.0 / 32.0, borderType=cv2.BORDER_REPLICATE)
+        gx = cv2.Scharr(f, cv2.CV_32F, 1, 0, scale=1.0 / 32.0, borderType=cv2.BORDER_REPLICATE) if w > 1 else np.zeros_like(f)
+        gy = cv2.Scharr(f, cv2.CV_32F, 0, 1, scale=1.0 / 32.0, borderType=cv2.BORDER_REPLICATE) if h > 1 else np.zeros_like(f)
         return gx, gy
-    gy, gx = np.gradient(f)
-    return gx.astype(np.float32), gy.astype(np.float32)
+    gx = np.gradient(f, axis=1).astype(np.float32) if w > 1 else np.zeros_like(f)
+    gy = np.gradient(f, axis=0).astype(np.float32) if h > 1 else np.zeros_like(f)
+    return gx, gy
 
 
 def _gauss_f32(field: np.ndarray, sigma: float) -> np.ndarray:
@@ -120,20 +125,24 @@ def _bevel_height(alpha_u8: np.ndarray, sdf: np.ndarray, profile: str, bw: float
 def _decode_rgbe_hdr(path: Path) -> np.ndarray | None:
     """Pure-Python Radiance .hdr (RGBE + adaptive RLE) 32-bit float HDRI decoder."""
     data = path.read_bytes()
-    pos = 0
     n = len(data)
-    header_end = data.find(b"\n\n")
+    sep = b"\r\n\r\n" if b"\r\n\r\n" in data[:4096] else b"\n\n"
+    header_end = data.find(sep)
     if header_end < 0:
         return None
-    pos = header_end + 2
+    pos = header_end + len(sep)
     res_end = data.find(b"\n", pos)
     if res_end < 0:
         return None
     res_line = data[pos:res_end].decode("ascii", errors="ignore").strip()
-    m = re.match(r"^[+-]Y\s+(\d+)\s+[+-]X\s+(\d+)$", res_line)
+    m = re.match(r"^([+-])Y\s+(\d+)\s+([+-])X\s+(\d+)$", res_line)
     if not m:
         return None
-    h, w = int(m.group(1)), int(m.group(2))
+    flip_y = m.group(1) == "+"
+    flip_x = m.group(3) == "-"
+    h, w = int(m.group(2)), int(m.group(4))
+    if w <= 0 or h <= 0 or w * h > 33554432:
+        return None
     pos = res_end + 1
     rgbe = np.empty((h, w, 4), dtype=np.uint8)
     for y in range(h):
@@ -149,13 +158,19 @@ def _decode_rgbe_hdr(path: Path) -> np.ndarray | None:
                         return None
                     cnt = data[pos]
                     pos += 1
+                    if cnt == 0:
+                        return None
                     if cnt > 128:
                         run = cnt - 128
+                        if pos >= n or x + run > w:
+                            return None
                         val = data[pos]
                         pos += 1
                         rgbe[y, x:x + run, ch] = val
                         x += run
                     else:
+                        if pos + cnt > n or x + cnt > w:
+                            return None
                         rgbe[y, x:x + cnt, ch] = np.frombuffer(data, dtype=np.uint8, count=cnt, offset=pos)
                         pos += cnt
                         x += cnt
@@ -168,7 +183,11 @@ def _decode_rgbe_hdr(path: Path) -> np.ndarray | None:
     exp = rgbe[..., 3].astype(np.int32)
     scale = np.where(exp > 0, np.ldexp(np.float32(1.0), exp - 136), np.float32(0.0)).astype(np.float32)
     rgb = (rgbe[..., :3].astype(np.float32) + np.float32(0.5)) * scale[..., None]
-    return np.clip(rgb, np.float32(0.0), np.float32(24.0))
+    if flip_y:
+        rgb = rgb[::-1]
+    if flip_x:
+        rgb = rgb[:, ::-1]
+    return np.ascontiguousarray(np.clip(rgb, np.float32(0.0), np.float32(24.0)))
 
 
 def _decode_exr(path: Path) -> np.ndarray | None:
@@ -193,17 +212,21 @@ def _decode_exr(path: Path) -> np.ndarray | None:
         aname = data[pos:end_name].decode("latin1")
         pos = end_name + 1
         end_type = data.find(b"\x00", pos)
-        if end_type < 0:
+        if end_type < 0 or end_type + 5 > len(data):
             return None
         pos = end_type + 1
         asize = struct.unpack_from("<I", data, pos)[0]
         pos += 4
+        if pos + asize > len(data):
+            return None
         aval = data[pos:pos + asize]
         pos += asize
         if aname == "channels":
             cpos = 0
             while cpos < len(aval) and aval[cpos] != 0:
                 ce = aval.find(b"\x00", cpos)
+                if ce < 0 or ce + 17 > len(aval):
+                    return None
                 cname = aval[cpos:ce].decode("latin1")
                 ptype = struct.unpack_from("<i", aval, ce + 1)[0]
                 channels.append((cname, ptype))
@@ -220,18 +243,28 @@ def _decode_exr(path: Path) -> np.ndarray | None:
         return None
     block_lines = 16 if comp == 3 else 1
     n_blocks = (h + block_lines - 1) // block_lines
+    if pos + n_blocks * 8 > len(data):
+        return None
     offsets = struct.unpack_from(f"<{n_blocks}Q", data, pos)
     rgb = np.zeros((h, w, 3), dtype=np.float32)
     ch_map = {"R": 0, "G": 1, "B": 2}
+    row_stride = sum(w * (2 if pt == 1 else 4) for _, pt in channels)
     for off in offsets:
+        if off + 8 > len(data):
+            return None
         y0, csize = struct.unpack_from("<iI", data, off)
+        if off + 8 + csize > len(data):
+            return None
         raw = data[off + 8:off + 8 + csize]
         lines = min(block_lines, dw[3] - y0 + 1)
-        if comp in (2, 3):
+        expected = lines * row_stride
+        if comp in (2, 3) and csize < expected:
             raw = zlib.decompress(raw)
-            buf = np.frombuffer(raw, dtype=np.uint8).copy()
-            for i in range(1, buf.size):
-                buf[i] = (int(buf[i - 1]) + int(buf[i]) - 128) & 0xFF
+            buf = np.frombuffer(raw, dtype=np.uint8)
+            if buf.size > 1:
+                deltas = buf.astype(np.int32)
+                deltas[1:] -= 128
+                buf = (np.cumsum(deltas) & 0xFF).astype(np.uint8)
             half = (buf.size + 1) // 2
             out_b = np.empty_like(buf)
             out_b[0::2] = buf[:half]
@@ -243,6 +276,8 @@ def _decode_exr(path: Path) -> np.ndarray | None:
             for cname, ptype in channels:
                 dt = np.float16 if ptype == 1 else (np.float32 if ptype == 2 else np.uint32)
                 nbytes = w * np.dtype(dt).itemsize
+                if bpos + nbytes > len(raw):
+                    return None
                 if 0 <= ry < h and cname in ch_map:
                     vals = np.frombuffer(raw, dtype=dt, count=w, offset=bpos).astype(np.float32)
                     rgb[ry, :, ch_map[cname]] = vals
@@ -272,11 +307,12 @@ def _load_env_map(path_str: str, mtime: float) -> tuple[np.ndarray, ...]:
         raw = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
         if raw is not None and raw.ndim == 3 and raw.shape[2] >= 3:
             img_lin = np.ascontiguousarray(raw[..., 2::-1], dtype=np.float32)
-            img_lin = np.clip(img_lin, np.float32(0.0), np.float32(24.0))
+            img_lin = np.clip(np.nan_to_num(img_lin, nan=0.0, posinf=24.0, neginf=0.0), np.float32(0.0), np.float32(24.0))
     if img_lin is None:
         if suf == ".exr":
             raise ValueError(f"could not decode EXR file '{p}' (unsupported EXR compression - use uncompressed/ZIP .exr or Radiance .hdr)")
-        pil = Image.open(p).convert("RGB")
+        with Image.open(p) as _im:
+            pil = _im.convert("RGB")
         if pil.width > 512:
             pil = pil.resize((512, max(128, int(round(pil.height * 512 / pil.width)))), Image.LANCZOS)
         img_lin = _srgb_to_linear(np.asarray(pil, dtype=np.float32) / np.float32(255.0)) * np.float32(2.2)
@@ -284,11 +320,18 @@ def _load_env_map(path_str: str, mtime: float) -> tuple[np.ndarray, ...]:
         nh = max(128, int(round(img_lin.shape[0] * 512 / img_lin.shape[1])))
         img_lin = cv2.resize(img_lin, (512, nh), interpolation=cv2.INTER_AREA)
     mips = [img_lin]
+    ew = img_lin.shape[1]
     for sig in (2.0, 6.0, 14.0, 28.0):
         if cv2 is not None:
-            mips.append(cv2.GaussianBlur(img_lin, (0, 0), sigmaX=sig, sigmaY=sig, borderType=cv2.BORDER_REFLECT_101))
+            # Wrap horizontally so equirectangular panoramas have zero seam at u = 0/1
+            pad_x = min(ew, max(1, int(math.ceil(sig * 3.0))))
+            wrapped = cv2.copyMakeBorder(img_lin, 0, 0, pad_x, pad_x, cv2.BORDER_WRAP)
+            blurred = cv2.GaussianBlur(wrapped, (0, 0), sigmaX=sig, sigmaY=sig, borderType=cv2.BORDER_REFLECT_101)
+            mips.append(np.ascontiguousarray(blurred[:, pad_x:pad_x + ew]))
         else:
-            ch = [fxlib.blur_float(img_lin[..., c], sig * 2.0, passes=2).astype(np.float32) for c in range(3)]
+            pad_x = min(ew, max(1, int(math.ceil(sig * 3.0))))
+            wrapped = np.pad(img_lin, ((0, 0), (pad_x, pad_x), (0, 0)), mode="wrap")
+            ch = [fxlib.blur_float(wrapped[..., c], sig * 2.0, passes=2).astype(np.float32)[:, pad_x:pad_x + ew] for c in range(3)]
             mips.append(np.stack(ch, axis=-1))
     return tuple(mips)
 
@@ -296,28 +339,46 @@ def _load_env_map(path_str: str, mtime: float) -> tuple[np.ndarray, ...]:
 def _sample_env_map(path_str: str, rx: np.ndarray, ry: np.ndarray, rz: np.ndarray,
                     roughness: np.ndarray, env_rot: float) -> np.ndarray:
     p = Path(path_str).expanduser()
-    mips = _load_env_map(str(p), p.stat().st_mtime if p.is_file() else 0.0)
+    mips = _load_env_map(str(p), p.stat().st_mtime_ns if p.is_file() else 0.0)
     eh, ew = mips[0].shape[:2]
     rn = np.maximum(np.float32(1e-5), np.sqrt(rx * rx + ry * ry + rz * rz))
     ux, uy, uz = rx / rn, ry / rn, rz / rn
     u = np.mod((np.arctan2(ux, uz) + np.float32(env_rot)) / np.float32(2.0 * math.pi) + np.float32(0.5), np.float32(1.0))
     v = np.arccos(np.clip(-uy, np.float32(-1.0), np.float32(1.0))) / np.float32(math.pi)
-    mx = (u * np.float32(ew - 1)).astype(np.float32)
+    mx = (u * np.float32(ew)).astype(np.float32) if cv2 is not None else (u * np.float32(ew - 1)).astype(np.float32)
     my = (v * np.float32(eh - 1)).astype(np.float32)
-    r_mean = float(np.clip(roughness.mean(), 0.0, 1.0))
-    lvl = r_mean * (len(mips) - 1)
-    i0 = min(len(mips) - 1, int(math.floor(lvl)))
-    i1 = min(len(mips) - 1, i0 + 1)
-    t = np.float32(lvl - i0)
-    if cv2 is not None:
-        s0 = cv2.remap(mips[i0], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
-        s1 = cv2.remap(mips[i1], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP) if i1 != i0 else s0
-    else:
+
+    def _lookup(idx: int) -> np.ndarray:
+        if cv2 is not None:
+            return cv2.remap(mips[idx], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
         xi = np.clip(mx.astype(np.int32), 0, ew - 1)
         yi = np.clip(my.astype(np.int32), 0, eh - 1)
-        s0 = mips[i0][yi, xi]
-        s1 = mips[i1][yi, xi] if i1 != i0 else s0
-    return s0 * (np.float32(1.0) - t) + s1 * t
+        return mips[idx][yi, xi]
+
+    n_max = len(mips) - 1
+    r_clamped = np.clip(roughness, np.float32(0.0), np.float32(1.0))
+    r_min, r_max = float(r_clamped.min()), float(r_clamped.max())
+    if r_max - r_min <= 0.04:
+        lvl = float(r_clamped.mean()) * n_max
+        i0 = min(n_max, int(math.floor(lvl)))
+        i1 = min(n_max, i0 + 1)
+        t = np.float32(lvl - i0)
+        s0 = _lookup(i0)
+        s1 = _lookup(i1) if i1 != i0 else s0
+        return s0 * (np.float32(1.0) - t) + s1 * t
+
+    lvl_map = r_clamped * np.float32(n_max)
+    i0_map = np.minimum(n_max - 1, np.floor(lvl_map).astype(np.int32))
+    t_map = (lvl_map - i0_map.astype(np.float32))[..., None]
+    lo_b = int(i0_map.min())
+    hi_b = min(n_max, int(i0_map.max()) + 1)
+    sampled = {idx: _lookup(idx) for idx in range(lo_b, hi_b + 1)}
+    out = np.empty(rx.shape + (3,), dtype=np.float32)
+    for idx in range(lo_b, hi_b):
+        m = i0_map == idx
+        if m.any():
+            out[m] = sampled[idx][m] * (np.float32(1.0) - t_map[m]) + sampled[idx + 1][m] * t_map[m]
+    return out
 
 
 def _softbox_rect(x: np.ndarray, y: np.ndarray, cx: float, cy: float, hw: float, hh: float,
@@ -416,10 +477,18 @@ def _ggx_direct(nx: np.ndarray, ny: np.ndarray, nz: np.ndarray,
     if aniso > 0.01:
         at = np.maximum(np.float32(0.012), alpha * np.float32(1.0 + aniso * 2.6))
         ab = np.maximum(np.float32(0.005), alpha * np.float32(1.0 - aniso * 0.72))
-        bx_ = -ty
-        by_ = tx
-        tdh = hxf * tx + hyf * ty
-        bdh = hxf * bx_ + hyf * by_
+        # Orthonormalize tangent frame against tilted bevel normal N
+        tn = tx * nx + ty * ny
+        tx3 = tx - tn * nx
+        ty3 = ty - tn * ny
+        tz3 = -tn * nz
+        t_len = np.maximum(np.float32(1e-5), np.sqrt(tx3 * tx3 + ty3 * ty3 + tz3 * tz3))
+        tx3, ty3, tz3 = tx3 / t_len, ty3 / t_len, tz3 / t_len
+        bx3 = ny * tz3 - nz * ty3
+        by3 = nz * tx3 - nx * tz3
+        bz3 = nx * ty3 - ny * tx3
+        tdh = hxf * tx3 + hyf * ty3 + hzf * tz3
+        bdh = hxf * bx3 + hyf * by3 + hzf * bz3
         d_den = (tdh / at) ** 2 + (bdh / ab) ** 2 + ndh * ndh
         D = np.float32(1.0) / (np.float32(math.pi) * at * ab * d_den * d_den + np.float32(1e-5))
     else:
@@ -463,7 +532,7 @@ def compute_pbr_fields(fill_img: Image.Image, shape_mask: Image.Image, spec: dic
     bevel_size = max(0.5, float(spec.get("bevel_size", 6.0)))
     bevel_depth = float(spec.get("bevel_depth", 1.15))
     profile = str(spec.get("profile", "round")).lower()
-    metallic_val = float(spec.get("metallic", 0.0))
+    metallic_val = max(0.0, min(1.0, float(spec.get("metallic", 0.0))))
     rough_val = max(0.04, min(0.98, float(spec.get("roughness", 0.35))))
     bump_str = float(spec.get("bump_strength", 0.30 if bump is not None else 0.0))
     ao_str = max(0.0, min(1.0, float(spec.get("ao", 0.35))))
@@ -547,9 +616,9 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
     brush_mode = spec.get("brush_angle", 0.0)
     sss = max(0.0, min(1.0, float(spec.get("sss", 0.0))))
     env_rot = math.radians(float(spec.get("env_rotation", 0.0)))
-    env_str = float(spec.get("env", 1.0))
+    env_str = max(0.0, float(spec.get("env", 1.0)))
     env_map = spec.get("env_map")
-    exposure = float(spec.get("exposure", 1.02))
+    exposure = max(0.0, float(spec.get("exposure", 1.02)))
     studio = str(spec.get("studio", "bright")).lower()
     cam_fov = float(spec.get("fov", 0.42))
     key_ang = math.radians(float(spec.get("angle", 225.0)))
@@ -575,8 +644,8 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
 
     is_radial = str(brush_mode).lower() == "radial"
     if is_radial:
-        ys_r = (np.arange(h, dtype=np.float32) - np.float32(h * 0.5))[:, None]
-        xs_r = (np.arange(w, dtype=np.float32) - np.float32(w * 0.5))[None, :]
+        ys_r = (np.arange(h, dtype=np.float32) - np.float32((h - 1) * 0.5))[:, None]
+        xs_r = (np.arange(w, dtype=np.float32) - np.float32((w - 1) * 0.5))[None, :]
         rl = np.maximum(np.float32(1e-4), np.hypot(xs_r, ys_r))
         tx: np.ndarray | float = -ys_r / rl
         ty: np.ndarray | float = xs_r / rl
@@ -588,10 +657,13 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
     lx1 = math.cos(key_ang) * math.cos(key_alt)
     ly1 = math.sin(key_ang) * math.cos(key_alt)
     lz1 = math.sin(key_alt)
+    l2x, l2y, l2z = -lx1 * 0.85, -ly1 * 0.85, 0.42
+    l2n = math.sqrt(l2x * l2x + l2y * l2y + l2z * l2z) or 1.0
+    l2x, l2y, l2z = l2x / l2n, l2y / l2n, l2z / l2n
     key_rad = np.array([2.25, 2.15, 2.0], dtype=np.float32)
     rim_rad = np.array([0.72, 0.88, 1.15], dtype=np.float32)
     color = _ggx_direct(nx, ny, nz, vx, vy, vz, lx1, ly1, lz1, key_rad, albedo_lin, f0, metallic, rough, sss, aniso, tx, ty)
-    color = color + _ggx_direct(nx, ny, nz, vx, vy, vz, -lx1 * 0.85, -ly1 * 0.85, 0.42, rim_rad, albedo_lin, f0, metallic, rough, sss * 0.45, aniso, tx, ty)
+    color = color + _ggx_direct(nx, ny, nz, vx, vy, vz, l2x, l2y, l2z, rim_rad, albedo_lin, f0, metallic, rough, sss * 0.45, aniso, tx, ty)
 
     ndv = np.maximum(nx * vx + ny * vy + nz * vz, np.float32(1e-4))
     rx = np.float32(2.0) * ndv * nx - vx
@@ -631,9 +703,12 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
         cc_m = np.zeros((h, w), dtype=np.float32)
         cc_r = np.full((h, w), np.float32(cc_rough), dtype=np.float32)
         cc_direct = _ggx_direct(nx, ny, nz, vx, vy, vz, lx1, ly1, lz1, key_rad, np.zeros_like(albedo_lin), cc_f0, cc_m, cc_r, 0.0, 0.0, 1.0, 0.0)
-        cc_env = _sample_ibl(rx, ry, rz, cc_r)
-        cc_f = np.float32(0.045) + np.float32(0.955) * np.power(np.float32(1.0) - ndv, np.float32(5.0))
-        color = color + (cc_direct + cc_env * cc_f[..., None] * np.float32(0.75)) * np.float32(clearcoat)
+        if env_str > 0:
+            cc_env = _sample_ibl(rx, ry, rz, cc_r)
+            cc_f = np.float32(0.045) + np.float32(0.955) * np.power(np.float32(1.0) - ndv, np.float32(5.0))
+            color = color + (cc_direct + cc_env * cc_f[..., None] * np.float32(0.75)) * np.float32(clearcoat)
+        else:
+            color = color + cc_direct * np.float32(clearcoat)
 
     if profile == "facet":
         ys_n = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]

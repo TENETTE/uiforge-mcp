@@ -122,6 +122,7 @@ def gpu_lock() -> threading.Lock:
 
 def info() -> dict[str, Any]:
     from . import gpu_wgpu
+    mode = _requested_mode()
     active = backend_name(MIN_PIXELS)
     cp = _cupy()
     cuda_info: dict[str, Any] = {"available": False}
@@ -129,7 +130,7 @@ def info() -> dict[str, Any]:
         props = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
         name = props["name"].decode() if isinstance(props["name"], bytes) else str(props["name"])
         cuda_info = {"available": True, "device": name, "cupy": cp.__version__}
-    wgpu_info = gpu_wgpu.info()
+    wgpu_info = {"wgpu": False, "disabled": True} if mode == "cpu" else gpu_wgpu.info()
     out: dict[str, Any] = {"gpu": active != "cpu", "backend": active, "cuda": cuda_info, "wgpu": wgpu_info}
     if active == "cuda":
         out["device"] = cuda_info["device"]

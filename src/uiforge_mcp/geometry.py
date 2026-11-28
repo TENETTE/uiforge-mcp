@@ -38,8 +38,15 @@ def normalize_radii(radius, w: float, h: float) -> list[float]:
         else:
             raise ValueError("radius must be a number or a list of 1, 2 or 4 numbers [tl, tr, br, bl]")
     radii = [max(0.0, r) for r in radii]
-    limit = min(w, h) / 2.0
-    return [min(r, limit) for r in radii]
+    tl, tr, br, bl = radii
+    if w <= 0 or h <= 0:
+        return [0.0, 0.0, 0.0, 0.0]
+    factors = [1.0]
+    for total, side in ((tl + tr, w), (tr + br, h), (br + bl, w), (bl + tl, h)):
+        if total > 0:
+            factors.append(side / total)
+    f = min(factors)
+    return [r * f for r in radii]
 
 
 def rect_path(x: float, y: float, w: float, h: float, radius=0, corner: str = "round", res: float = 4.0,
@@ -64,14 +71,17 @@ def rect_path(x: float, y: float, w: float, h: float, radius=0, corner: str = "r
                 pts.append((px, py))
         return pts
     corners = (
-        (x + tl, y + tl, tl, math.pi, 1.5 * math.pi, (x, y)),
-        (x + w - tr, y + tr, tr, 1.5 * math.pi, 2 * math.pi, (x + w, y)),
-        (x + w - br, y + h - br, br, 0.0, 0.5 * math.pi, (x + w, y + h)),
-        (x + bl, y + h - bl, bl, 0.5 * math.pi, math.pi, (x, y + h)),
+        (x + tl, y + tl, tl, math.pi, 1.5 * math.pi, (x, y), tr, bl),
+        (x + w - tr, y + tr, tr, 1.5 * math.pi, 2 * math.pi, (x + w, y), tl, br),
+        (x + w - br, y + h - br, br, 0.0, 0.5 * math.pi, (x + w, y + h), bl, tr),
+        (x + bl, y + h - bl, bl, 0.5 * math.pi, math.pi, (x, y + h), br, tl),
     )
-    for cx, cy, r, a0, a1, sharp in corners:
+    for cx, cy, r, a0, a1, sharp, adj_x, adj_y in corners:
         if r > 0 and s > 0:
-            e = min(r * (1 + s), min(w, h) / 2.0)
+            # Constrain squircle reach so adjacent smoothed corners never overlap on asymmetric radii
+            max_ex = w / 2.0 if adj_x > 0 else w
+            max_ey = h / 2.0 if adj_y > 0 else h
+            e = min(r * (1 + s), max_ex, max_ey)
             n = 2.0 + 2.0 * s
             ccx = sharp[0] + math.copysign(e, cx - sharp[0])
             ccy = sharp[1] + math.copysign(e, cy - sharp[1])
@@ -195,11 +205,19 @@ def _svg_arc(p0: Point, rx: float, ry: float, phi_deg: float, large: bool, sweep
     return pts
 
 
+_CMD_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]")
+_NUM_RE = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
+_SEP_RE = re.compile(r"[\s,]+")
+
+
 def parse_svg_path(d: str, res: float = 4.0) -> list[Subpath]:
-    """Parse SVG path data (M L H V C S Q T A Z, absolute and relative) into flattened subpaths."""
-    tokens = _TOKEN.findall(d or "")
-    if not tokens:
-        raise ValueError("Empty or invalid SVG path data")
+    """Parse SVG path data (M L H V C S Q T A Z, absolute and relative) into flattened subpaths.
+
+    Follows SVG 1.1/2.0 grammar including compact arc flag notation (e.g. ``a5,5 0 0110,0``) and
+    subpaths resumed directly after ``Z``.
+    """
+    src = d or ""
+    n_src = len(src)
     subpaths: list[Subpath] = []
     cur: list[Point] = []
     pos: Point = (0.0, 0.0)
@@ -209,25 +227,49 @@ def parse_svg_path(d: str, res: float = 4.0) -> list[Subpath]:
     cmd = ""
     i = 0
 
+    def skip_sep() -> None:
+        nonlocal i
+        m = _SEP_RE.match(src, i)
+        if m:
+            i = m.end()
+
     def flush(closed: bool) -> None:
         nonlocal cur
         if len(cur) >= 2:
             subpaths.append((cur, closed))
         cur = []
 
-    def nums(count: int) -> list[float]:
+    def read_num() -> float:
         nonlocal i
-        vals = []
-        for _ in range(count):
-            if i >= len(tokens) or tokens[i][0]:
-                raise ValueError(f"SVG path: command '{cmd}' is missing numbers")
-            vals.append(float(tokens[i][1]))
-            i += 1
-        return vals
+        skip_sep()
+        m = _NUM_RE.match(src, i)
+        if not m:
+            raise ValueError(f"SVG path: command '{cmd}' is missing numbers")
+        i = m.end()
+        return float(m.group(0))
 
-    while i < len(tokens):
-        if tokens[i][0]:
-            cmd = tokens[i][0]
+    def read_flag() -> float:
+        nonlocal i
+        skip_sep()
+        if i < n_src and src[i] in ("0", "1"):
+            val = float(int(src[i]))
+            i += 1
+            return val
+        raise ValueError(f"SVG path: command '{cmd}' expected arc flag 0 or 1")
+
+    def nums(count: int) -> list[float]:
+        return [read_num() for _ in range(count)]
+
+    skip_sep()
+    if i >= n_src:
+        raise ValueError("Empty or invalid SVG path data")
+
+    while i < n_src:
+        skip_sep()
+        if i >= n_src:
+            break
+        if _CMD_RE.match(src, i):
+            cmd = src[i]
             i += 1
         elif not cmd:
             raise ValueError("SVG path must start with a command (M)")
@@ -242,44 +284,50 @@ def parse_svg_path(d: str, res: float = 4.0) -> list[Subpath]:
             last_cmd = up
             cmd = ""
             continue
-        a = nums(_ARGS[up])
+        if up == "A":
+            a = [read_num(), read_num(), read_num(), read_flag(), read_flag(), read_num(), read_num()]
+        else:
+            a = nums(_ARGS[up])
         ox, oy = (pos if rel else (0.0, 0.0))
         if up == "M":
             flush(False)
             pos = (a[0] + ox, a[1] + oy)
             start = pos
             cur = [pos]
-        elif up == "L":
-            pos = (a[0] + ox, a[1] + oy)
-            cur.append(pos)
-        elif up == "H":
-            pos = (a[0] + ox, pos[1])
-            cur.append(pos)
-        elif up == "V":
-            pos = (pos[0], a[0] + oy)
-            cur.append(pos)
-        elif up == "C":
-            c1, c2, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy), (a[4] + ox, a[5] + oy)
-            cur.extend(_cubic(pos, c1, c2, end, res))
-            last_ctrl, pos = c2, end
-        elif up == "S":
-            c1 = (2 * pos[0] - last_ctrl[0], 2 * pos[1] - last_ctrl[1]) if last_ctrl and last_cmd in "CS" else pos
-            c2, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy)
-            cur.extend(_cubic(pos, c1, c2, end, res))
-            last_ctrl, pos = c2, end
-        elif up == "Q":
-            c1, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy)
-            cur.extend(_quad(pos, c1, end, res))
-            last_ctrl, pos = c1, end
-        elif up == "T":
-            c1 = (2 * pos[0] - last_ctrl[0], 2 * pos[1] - last_ctrl[1]) if last_ctrl and last_cmd in "QT" else pos
-            end = (a[0] + ox, a[1] + oy)
-            cur.extend(_quad(pos, c1, end, res))
-            last_ctrl, pos = c1, end
-        elif up == "A":
-            end = (a[5] + ox, a[6] + oy)
-            cur.extend(_svg_arc(pos, a[0], a[1], a[2], bool(a[3]), bool(a[4]), end, res))
-            pos = end
+        else:
+            if not cur:
+                cur = [pos]
+            if up == "L":
+                pos = (a[0] + ox, a[1] + oy)
+                cur.append(pos)
+            elif up == "H":
+                pos = (a[0] + ox, pos[1])
+                cur.append(pos)
+            elif up == "V":
+                pos = (pos[0], a[0] + oy)
+                cur.append(pos)
+            elif up == "C":
+                c1, c2, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy), (a[4] + ox, a[5] + oy)
+                cur.extend(_cubic(pos, c1, c2, end, res))
+                last_ctrl, pos = c2, end
+            elif up == "S":
+                c1 = (2 * pos[0] - last_ctrl[0], 2 * pos[1] - last_ctrl[1]) if last_ctrl and last_cmd in "CS" else pos
+                c2, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy)
+                cur.extend(_cubic(pos, c1, c2, end, res))
+                last_ctrl, pos = c2, end
+            elif up == "Q":
+                c1, end = (a[0] + ox, a[1] + oy), (a[2] + ox, a[3] + oy)
+                cur.extend(_quad(pos, c1, end, res))
+                last_ctrl, pos = c1, end
+            elif up == "T":
+                c1 = (2 * pos[0] - last_ctrl[0], 2 * pos[1] - last_ctrl[1]) if last_ctrl and last_cmd in "QT" else pos
+                end = (a[0] + ox, a[1] + oy)
+                cur.extend(_quad(pos, c1, end, res))
+                last_ctrl, pos = c1, end
+            elif up == "A":
+                end = (a[5] + ox, a[6] + oy)
+                cur.extend(_svg_arc(pos, a[0], a[1], a[2], bool(a[3]), bool(a[4]), end, res))
+                pos = end
         if up not in "CSQT":
             last_ctrl = None
         last_cmd = up
@@ -313,7 +361,11 @@ def arc_path(cx: float, cy: float, radius: float, start_deg: float, end_deg: flo
 
 def dash_polyline(points: Sequence[Point], closed: bool, dash: Sequence[float], offset: float = 0.0) -> list[list[Point]]:
     """Cut a polyline into dashes. ``dash`` is [on, off, on, off, ...] lengths."""
+    if len(points) < 2:
+        return []
     pattern = [max(0.01, float(v)) for v in dash]
+    if not pattern:
+        return [list(points) + ([points[0]] if closed and len(points) > 2 else [])]
     if len(pattern) % 2:
         pattern = pattern * 2
     pts = list(points) + ([points[0]] if closed and len(points) > 2 else [])
@@ -346,7 +398,7 @@ def dash_polyline(points: Sequence[Point], closed: bool, dash: Sequence[float], 
             idx = (idx + 1) % len(pattern)
             remaining = pattern[idx]
             drawing = idx % 2 == 0
-        remaining -= seg - travelled
+        remaining = max(0.0, remaining - (seg - travelled))
         if drawing:
             cur.append(b)
     if drawing and len(cur) >= 2:

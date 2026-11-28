@@ -211,6 +211,8 @@ def _parse_and_validate(code: str):
             raise ValueError("shader code: assign to plain names only")
         if isinstance(node, ast.Name) and node.id.startswith("_"):
             raise ValueError("shader code: names cannot start with '_'")
+        if isinstance(node, ast.Compare) and len(node.ops) != 1:
+            raise ValueError("shader code: chained comparisons (e.g. 0 < u < 1) are not supported; use (0 < u) & (u < 1)")
         if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Name) or node.func.id not in FUNCS or node.keywords:
                 raise ValueError(f"shader code: unknown function. Available: {', '.join(sorted(FUNCS))}")
@@ -262,6 +264,16 @@ __device__ inline float s_smoothstep(float e0, float e1, float v) {
     return t * t * (3.0f - 2.0f * t);
 }
 __device__ inline float s_sign(float a) { return (a > 0.0f) ? 1.0f : ((a < 0.0f) ? -1.0f : 0.0f); }
+__device__ inline float s_pow_op(float a, float b) {
+    if (a == 0.0f) return (b == 0.0f) ? 1.0f : 0.0f;
+    if (a > 0.0f) return powf(a, b);
+    if (floorf(b) == b) {
+        float p = powf(-a, b);
+        float rem = fabsf(fmodf(b, 2.0f));
+        return (rem > 0.5f) ? -p : p;
+    }
+    return 0.0f;
+}
 __device__ inline float s_hash(float ix, float iy, float seed) {
     unsigned int a = (unsigned int)(int)ix;
     unsigned int b = (unsigned int)(int)iy;
@@ -361,7 +373,7 @@ def _emit_cuda(node: ast.AST, known: set[str]) -> str:
         if isinstance(node.op, ast.Mod):
             return f"s_mod({l}, {r})"
         if isinstance(node.op, ast.Pow):
-            return f"powf(fmaxf({l}, 0.0f), {r})"
+            return f"s_pow_op({l}, {r})"
         if isinstance(node.op, ast.BitAnd):
             return f"((float)((({l}) != 0.0f) && (({r}) != 0.0f)))"
         if isinstance(node.op, ast.BitOr):
@@ -469,14 +481,21 @@ def _cuda_kernel(code: str, param_names: tuple[str, ...], has_sdf: bool, want_he
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign):
                 expr = _emit_cuda(stmt.value, known)
-                for tgt in stmt.targets:
+                first_name = stmt.targets[0].id
+                if first_name not in declared:
+                    body.append(f"float v_{first_name} = {expr};")
+                    declared.add(first_name)
+                    known.add(first_name)
+                else:
+                    body.append(f"v_{first_name} = {expr};")
+                for tgt in stmt.targets[1:]:
                     name = tgt.id
                     if name not in declared:
-                        body.append(f"float v_{name} = {expr};")
+                        body.append(f"float v_{name} = v_{first_name};")
                         declared.add(name)
                         known.add(name)
                     else:
-                        body.append(f"v_{name} = {expr};")
+                        body.append(f"v_{name} = v_{first_name};")
             elif isinstance(stmt, ast.Expr):
                 _emit_cuda(stmt.value, known)
     except Exception:
@@ -527,6 +546,10 @@ def evaluate_surface(spec: dict, size: tuple[int, int], box_px, k: float, colors
     code_str = str(spec.get("code", ""))
     tree, code, units, has_height = _parse_and_validate(code_str)
     w_px, h_px = size
+    if w_px <= 0 or h_px <= 0:
+        empty_rgba = np.zeros((max(0, h_px), max(0, w_px), 4), dtype=np.float32)
+        empty_h = np.zeros((max(0, h_px), max(0, w_px)), dtype=np.float32) if (want_height and has_height) else None
+        return empty_rgba, empty_h
     n_pix = w_px * h_px
     backend = gpu.backend_name(n_pix)
     xp = gpu.module_for(n_pix)
