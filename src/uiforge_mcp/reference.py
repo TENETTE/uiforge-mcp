@@ -91,17 +91,20 @@ style.backdrop_blur: px blurs whatever is already drawn beneath the shape (frost
   its shadow "knockout": true so the shadow does not show through the glass);
 stroke.sides ["top", "bottom"...] strokes only some edges of a rect (tab underlines, dividers);
 add_text max_lines + max_width truncates with "...", decoration "underline" | "strikethrough";
-canvas_version saves / restores named versions of a canvas.
+canvas_version saves / restores named versions of a canvas (plus action="diff" and "visual_diff" Before|After|Diff heatmap).
 make_palette(base) builds a 50-950 colour scale (even perceived lightness, same hue, WCAG text contrast per
 step, matching accent hues) and can add it to the theme or a mode. restyle swaps a colour or font across
 every canvas and theme style at once (Figma "selection colours"), or sets props on matching elements.
 path_ops: flatten (any shape -> plain path), offset (grow / shrink a shape: inner panels, even rims),
 outline_stroke (a stroke or line -> filled shape that can take gradients, effects and booleans), simplify;
 on text, flatten turns the glyphs into an editable path. find_elements selects matching objects (same look,
-colour, font, text). restyle replace_text finds and replaces copy. canvas_version diff compares versions.
+colour, font, text). restyle replace_text finds and replaces copy. canvas_version diff / visual_diff compares versions.
 Tokens: set_theme(numbers={"space-md": 16}) then "$space-md" in any number (radius, width, gap, size,
-blur...; not x / y), per mode too; set_theme(tokens=<W3C DTCG json>) imports Tokens Studio / Penpot tokens,
-export_theme("dtcg") writes them. Element "note" adds a designer note (shown in specs and as a web tooltip).
+blur...; not x / y), per mode too; set_theme(tokens=<W3C DTCG json | DESIGN.md | .css>) imports Tokens Studio,
+Penpot, DESIGN.md or CSS custom-property tokens; export_theme("dtcg"|"design.md"|"css") writes them.
+Element "note" adds a designer note (shown in specs and as a web tooltip).
+Zero-math layout: add_split (px/%/fr tracks -> named regions), add_grid (2D grid with col_span & label headroom),
+add_stack (row/column flex with justify, height:"fill"/flex, spacer), and "in": "<frame>.inner_box" in batch.
 Live auto layout: arrange_elements(..., container=id, live=true) keeps re-flowing on every change (a
 button hugs its label, lists re-flow); children take layout_size {width / height: "fill" | number, min_*,
 max_*}, span [cols, rows] in grids, absolute true. Components: add_instance variant {prop: value} (states
@@ -150,18 +153,22 @@ duplicate_element with count / rotate / pivot makes linear and radial arrays; ad
 or a .svg file as editable paths (logos, icons from any set, art you write as SVG).
 """,
     "review": """\
-Checking: review_canvas finds clipped shadows at the canvas edge, low text contrast, tiny text, missing
-glyphs, blurry half-pixel rects, broken layers and animations, and lints the design (edges that almost
-line up, too many radii / stroke widths / text sizes, hard-coded colours instead of tokens). inspect_pixels reads exact colours.
-view_image shows you a reference image from disk with its dominant palette. fit_canvas trims or grows the
-canvas to the painted area.
+Checking: qa_screen(canvas, test_data={...}, simulate="deuteranopia", check_pseudo_long=True) runs a one-call
+full visual + WCAG + colorblind + pseudo-long (+100%) QA composite sheet. review_canvas finds clipped shadows
+at the canvas edge, low text & widget contrast (including 3D perspective layers), tiny text, missing glyphs,
+blurry half-pixel rects, broken layers/animations, binding-vs-animation conflicts, safe-area violations, and
+design lint (near-aligned edges, too many radii/strokes/sizes, hard-coded colours instead of tokens).
+canvas_version(action="visual_diff") renders a Before | After | Diff Heatmap with pixel-delta metrics.
+inspect_pixels reads exact colours. view_image shows a reference image from disk with its dominant palette.
+fit_canvas trims or grows the canvas to the painted area.
 """,
     "animation": """\
 Animation: create_animation, then set_keyframes per (target, property). Any numeric or color property can be
 keyframed (x, width, rotation, radius, end_angle, style.glow.blur, style.fill, ...) plus the helpers dx, dy
 (move), scale / scale_x / scale_y (around the pivot) and opacity. Check motion with preview_animation (a
-filmstrip of frames) and export with export_animation (sprite sheet, frames, GIF/APNG/WebP, Lottie JSON, or
-keyframe JSON). Eases include spring ("spring-out"). Animation frames render in parallel.
+filmstrip of frames) and export with export_animation (sprite sheet, frames, GIF/APNG/WebP, Lottie JSON,
+dotLottie v2 .lottie with state machine, MP4/WebM, or keyframe JSON). Eases include spring ("spring-out").
+Animation frames render in parallel.
 property "motion" travels along a path: values 0..1, path {"d": "M 0 0 C ...", "rotate": true}.
 export_animation motion_blur 4-8 averages sub-frames (camera shutter) for fast spins and swipes.
 Lottie: plain shapes and text become vector shape layers; effects move as pictures; animated glow /
@@ -169,29 +176,37 @@ shape becomes one picture per frame (the result lists which).
 Interactions & Data Binding:
   set_interaction(canvas, id, trigger, action, ..., sfx="ui_click") - triggers load, hover, leave, press,
   release, click, key:<Key>, end:<animation>; actions play / stop / set_state / clear_state / toggle_state /
-  navigate / overlay / back / url. Runs in export_web / export_react (with arrow-key & Gamepad API focus
-  navigation) and generates controller code in export_screen (Unity, Godot, Roblox).
+  set_data (data={...}) / reset_data / navigate / overlay / back / url. Runs in export_web / export_react
+  (with arrow-key & Gamepad API focus navigation) and generates controller code in export_screen / export_project
+  (Unity, Godot, Roblox).
   set_binding(canvas, data={"hp": 75, "max_hp": 100}, target="hp_bar", property="width",
-  expr="clamp(hp / max_hp, 0, 1) * 240") - reactive variables & expressions for bars, colours, visibility and
-  {placeholders}; test live with preview(canvas, data={"hp": 15}); exported to Web, React props & engines.
+  expr="clamp(hp / max_hp, 0, 1) * 240") - reactive variables & expressions (min, max, abs, round, floor, ceil,
+  sqrt, clamp, mix, lerp, where, int, float, str, pct, format_num, concat, upper, lower; $token & #hex@alpha
+  auto-resolve) for bars, colours, visibility and {placeholders}; test live with preview(canvas, data={"hp": 15});
+  exported to Web, React props & engines.
   live_preview("start") launches a local browser studio (127.0.0.1 SSE) that auto-reloads on every edit.
 export_animation "mp4" / "webm" writes video (needs ffmpeg); repeat plays a loop several times.
 """,
     "export": """\
 Which export to use:
+  export_project multi-screen project with deduplicated shared fonts/, tokens/ & screen router (engine:
+                 godot | unity | unity-ugui | unreal | roblox | web | react | wpf | avalonia | winui | qt-qml | imgui;
+                 supports single_file=True for web & scaffold=True for Tailwind v4 Vite React).
   export_asset   one engine-ready sprite (engine: unity | unreal | roblox | godot | generic) with 9-slice
                  borders (nine_slice: "auto") and a .uiforge.json; write_engine_helpers adds the importer.
   export_pbr_maps  real-time engine PBR texture map set (beauty, albedo, tangent normal OpenGL/DirectX,
                  roughness, metallic, ao, height, packed ORM, emissive) + Godot 4 CanvasTexture .tres.
   export_png     PNG / WebP / JPG / ICO at scales [1, 2], exact sizes, or preset "ios" | "android" | "web"
                  for whole density sets; trim, ids / group, state, language.
-  export_svg     editable vector SVG for Figma, Penpot, Illustrator, web; image_scale for embedded pictures.
+  export_svg     editable vector SVG for Figma, Penpot, Illustrator, web; image_scale & image_format="auto"|"webp"|"png".
   export_pdf     vector PDF, one page per canvas (print, client review, kit books); text as outlines.
-  export_web     a working website: HTML / CSS pages with live text, links, overlays, hover CSS,
-                 CSS animations, smart-animate page transitions; layout "fit" or "responsive" (pins).
+  export_web     a working website: HTML / CSS pages with live text, links, overlays, hover CSS, CSS animations,
+                 smart-animate page transitions; layout "fit" or "responsive" (pins), single_file=True (1 self-contained
+                 HTML), shared_state=True (sessionStorage across screens), image_format="auto"|"webp"|"png".
   export_layers  one image per layer or group (+ layout JSON with positions and pivots); format png | webp |
                  jpg | svg (one layered SVG). For engine-animated parts (needles, fills, glows).
-  export_react   React components (JSX or TypeScript TSX via typescript=true; css="css" | "tailwind") with
+  export_react   React components (JSX or TypeScript TSX via typescript=true; css="css" | "tailwind";
+                 scaffold=True for a runnable Tailwind v4 Vite project; image_format="auto"|"webp"|"png") with
                  data props, onNavigate, onSfx & gamepad navigation.
   export_psd     layered Photoshop file with PackBits RLE compression (opens in Photopea, Krita, GIMP).
   export_atlas   many canvases packed into one texture + metadata (format: json | texturepacker | godot | unity | css).
@@ -207,7 +222,7 @@ Which export to use:
   add_frame      parametric AAA frame builder (9 presets: rpg_gold, royal_ornate, fantasy_parchment,
                  scifi_hud, cyber_tech, glass_card, medieval_iron, luxury_minimal, cartoon_thick) returning
                  editable vector ids + safe inner_box.
-  add_icon       100+ pure-MIT built-in vector icons (HUD, RPG, controls, status, social, UI); see uiforge://icons.
+  add_icon       142 pure-MIT built-in vector icons (HUD, RPG, controls, status, social, UI); see uiforge://icons.
   add_input / add_scroll / add_slider / add_toggle / add_dropdown
                  first-class native interactive widgets rendered on canvas and exported natively to Web/React,
                  Godot, Unity, Unreal UMG, Roblox, WPF, Avalonia, WinUI, Qt QML & ImGui.
@@ -218,7 +233,7 @@ Which export to use:
                  "dark_fantasy" | "realistic" | "photorealistic" (seeds matching palette, styles, frame & studio).
                  environment: custom Radiance .hdr & OpenEXR .exr IBL maps for the workspace or canvas.
   make_variations  2-8 alternative directions of a canvas (palette, shape, type) + a comparison sheet.
-  export_theme("design.md") / set_theme(tokens="DESIGN.md"): DESIGN.md for AI design and coding agents.
+  export_theme("design.md") / set_theme(tokens="DESIGN.md" | "tokens.css" | DTCG JSON): DESIGN.md, CSS & DTCG token sync.
   export_spec / export_theme / export_prototype / export_bitmap_font: developer spec, design tokens
                  (CSS, USS, C#, GDScript, Luau, JSON with modes), clickable HTML prototype, BMFont.
 Relative paths go to the workspace exports folder; absolute paths are used as given.
@@ -285,7 +300,7 @@ CHEATSHEET = """\
 
 ## 6. QA & Exports
 - `qa_screen(canvas, test_data={...}, simulate="deuteranopia", check_pseudo_long=True)` -> 1-call full visual + WCAG + pseudo-long QA sheet!
-- `export_project(canvases, engine="godot"|"unity"|"unreal"|"roblox"|"web"|"react", out_dir, single_file=False, scaffold=False)` -> multi-screen project with deduplicated shared `fonts/`, `tokens/` & router (`UIManager.gd` with auto-attached `*_controller.gd` scripts / `UiScreenRouter.cs` / runnable Tailwind v4 Vite `App.tsx`)!
+- `export_project(canvases, engine="godot"|"unity"|"unity-ugui"|"unreal"|"roblox"|"web"|"react"|"wpf"|"avalonia"|"winui"|"qt-qml"|"imgui", out_dir, single_file=False, scaffold=False)` -> multi-screen project with deduplicated shared `fonts/`, `tokens/` & router (`UIManager.gd` with auto-attached `*_controller.gd` scripts / `UiScreenRouter.cs` / runnable Tailwind v4 Vite `App.tsx`)!
 - `export_web(canvases, out_dir, layout="fit"|"responsive", single_file=False, shared_state=True, image_format="auto")` -> pure CSS gradients, live clipped bars & conic arcs, shared `sessionStorage` state, or compact single-file HTML (auto WebP compression for heavy PBR frames)!
 - `export_react(canvases, out_dir, css="css"|"tailwind", typescript=True, scaffold=False, image_format="auto")` -> `.tsx` + `.d.ts` + runnable Tailwind v4 Vite starter (`@tailwindcss/vite` + `@import "tailwindcss";`)!
 - `export_screen`, `export_pbr_maps`, `export_spec`, `export_svg(image_format="auto")`, `export_animation(format="dotlottie"|"lottie"|"gif"|"mp4"|"json")`.

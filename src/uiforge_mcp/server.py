@@ -7,7 +7,10 @@ text and effects the model asks for. Run with ``python -m uiforge_mcp``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import functools
+import inspect
 import io
 import json
 import os
@@ -90,18 +93,19 @@ from .store import Store, slugify
 
 INSTRUCTIONS = """\
 Draw game and app UI (panels, buttons, bars, icons, HUDs, whole screens) as layered vector elements on
-canvases, look at them with `preview`, fix them, then export for Unity / Unreal / Godot / Roblox / Figma.
-Local and deterministic: no image model. Build icons with add_path / add_svg and AAA bordered panels
-fast with add_frame (rpg_gold, scifi_hud, cyber_tech, glass_card, medieval_iron, luxury_minimal, cartoon_thick).
+canvases, look at them with `preview` / `qa_screen`, fix them, then export for Unity / Unreal / Godot / Roblox / Figma / Desktop / Web.
+Local and deterministic: no image model. Build icons with add_icon (142 built-in) / add_path / add_svg and AAA bordered panels
+fast with add_frame (rpg_gold, royal_ornate, fantasy_parchment, scifi_hud, cyber_tech, glass_card, medieval_iron, luxury_minimal, cartoon_thick).
 
-Workflow: set_theme (tokens, styles, modes, HDRI environment) -> create_canvas / import_screenshot ->
-batch / add_* (add_frame, add_input, add_scroll...) -> preview -> review_canvas -> update_element ->
-export (export_asset, export_pbr_maps, export_png, export_svg, export_layers, export_atlas...).
+Workflow: set_theme (tokens, styles, modes, HDRI environment, quality, style_preset) -> create_canvas / import_screenshot ->
+batch / add_* (add_frame, add_split, add_grid, add_stack, add_button, add_progress_bar, add_gauge, add_slot, add_tabs, add_stat_card,
+add_input, add_scroll, add_slider, add_toggle, add_dropdown...) -> qa_screen / preview + review_canvas -> update_element ->
+export (export_project, export_asset, export_pbr_maps, export_png, export_svg, export_layers, export_atlas...).
 Interactive / data-driven UI: set_binding (variables & expressions), create_animation / set_state,
-set_interaction (hover, click, keys, sfx) -> export_web, export_react (CSS / Tailwind / TypeScript),
+set_interaction (hover, click, keys, set_data, reset_data, sfx) -> export_web (single_file / shared_state), export_react (CSS / Tailwind / TypeScript / Vite scaffold),
 export_animation (dotlottie v2 state machine / lottie / mp4 / webm / spritesheet), or export_screen
-(Unity UI Toolkit / uGUI, Godot, Roblox, C# .NET WPF / Avalonia / WinUI, C++ Qt QML / Dear ImGui).
-Use live_preview("start") so the human watches edits live. Always call preview before exporting.
+(Unreal UMG, Unity UI Toolkit / uGUI, Godot, Roblox, C# .NET WPF / Avalonia / WinUI, C++ Qt QML / Dear ImGui).
+Use live_preview("start") or open_studio so the human watches edits live. Always call preview or qa_screen before exporting.
 
 Coordinates: canvas units = pixels at 1x, origin top-left, y down; later elements draw on top.
 Colours: "#rrggbb", "#rrggbbaa", "rgba()", "hsl()", CSS names or "$token"; append "@0.5" for alpha.
@@ -120,6 +124,8 @@ mcp = _Server("uiforge-mcp", instructions=INSTRUCTIONS)
 
 _ALL_TOOLS: dict[str, dict[str, Any]] = {}
 _EXPORT_SANDBOX: bool | None = None
+_ACTIVE_TOOLSET: str | None = None
+_ACTIVE_COMPACT: bool | None = None
 
 TOOLSETS: dict[str, set[str] | None] = {
     "full": None,
@@ -284,6 +290,7 @@ def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = Fals
 
 def configure_server(toolset: str | None = None, compact: bool | None = None) -> dict[str, Any]:
     """Activate a toolset profile ('full'|'core'|'game'|'desktop'|'web') and optional schema compaction."""
+    global _ACTIVE_TOOLSET, _ACTIVE_COMPACT
     ts = str(toolset if toolset is not None else os.environ.get("UIFORGE_MCP_TOOLSET", "full")).strip().lower()
     if ts not in TOOLSETS:
         raise ValueError(f"toolset must be one of {', '.join(TOOLSETS)}")
@@ -303,6 +310,8 @@ def configure_server(toolset: str | None = None, compact: bool | None = None) ->
         is_app_only = (entry.get("meta") or {}).get("ui", {}).get("visibility") == ["app"]
         if is_app_only or allowed is None or name in allowed:
             _register_tool_on_mcp(name, entry, compact=comp)
+    _ACTIVE_TOOLSET = ts
+    _ACTIVE_COMPACT = comp
     return tool_stats(toolset=ts, compact=comp)
 
 
@@ -315,9 +324,18 @@ def tool_stats(toolset: str | None = None, compact: bool | None = None) -> dict[
         desc = getattr(t, "description", "") or ""
         params = getattr(t, "parameters", {}) or {}
         total_chars += len(desc) + len(json.dumps(params, separators=(",", ":")))
+    eff_ts = (
+        toolset if toolset is not None
+        else (_ACTIVE_TOOLSET if _ACTIVE_TOOLSET is not None else os.environ.get("UIFORGE_MCP_TOOLSET", "full").strip().lower())
+    )
+    eff_compact = (
+        bool(compact) if compact is not None
+        else (_ACTIVE_COMPACT if _ACTIVE_COMPACT is not None
+              else os.environ.get("UIFORGE_MCP_COMPACT_TOOLS", "0").strip().lower() in ("1", "true", "yes", "on"))
+    )
     return {
-        "toolset": toolset or os.environ.get("UIFORGE_MCP_TOOLSET", "full"),
-        "compact": bool(compact) if compact is not None else os.environ.get("UIFORGE_MCP_COMPACT_TOOLS", "0") in ("1", "true", "yes", "on"),
+        "toolset": eff_ts,
+        "compact": eff_compact,
         "registered_tools": len(tmap),
         "total_available_tools": len(_ALL_TOOLS),
         "metadata_chars": total_chars,
@@ -333,13 +351,19 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
     The plain function is returned unchanged so it can be called and tested directly.
     """
     def _decorate(func):
+        try:
+            _params = list(inspect.signature(func).parameters.keys())
+        except (TypeError, ValueError):
+            _params = []
+        _first_is_canvas = bool(_params and _params[0] == "canvas")
+
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             import time as _time
             from .core import activity_log
             t0 = _time.perf_counter()
             canvas_hint = kwargs.get("canvas") if isinstance(kwargs.get("canvas"), str) else (
-                args[0] if args and isinstance(args[0], str) else None
+                args[0] if (_first_is_canvas and args and isinstance(args[0], str)) else None
             )
             try:
                 if _store is not None:
@@ -383,7 +407,7 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
 
         name = func.__name__
         read_only = name.startswith(("get_", "list_", "preview", "view_", "inspect_", "measure_", "find_", "open_", "studio_app_")) or name in (
-            "review_canvas", "guide")
+            "review_canvas", "qa_screen", "guide")
         annot = (
             ToolAnnotations(readOnlyHint=read_only, destructiveHint=name.startswith("delete_"),
                             idempotentHint=read_only, openWorldHint=False)
@@ -419,6 +443,85 @@ def set_store(new_store: Store | None) -> None:
     """Swap the document store (used by tests)."""
     global _store
     _store = new_store
+
+
+@contextlib.contextmanager
+def _atomic_canvas_op(st: Store, c: dict):
+    """Execute a multi-step canvas mutation atomically as ONE undo step.
+
+    Guarantees complete rollback (in-memory, on-disk, and undo/redo stacks) if any step fails,
+    even when nested sub-operations push intermediate checkpoints or save to disk mid-transaction.
+    """
+    from .store import MAX_UNDO
+    cid = c["id"]
+    pre_canvas = copy.deepcopy(c)
+    pre_undo = list(st._undo.get(cid, []))
+    pre_redo = list(st._redo.get(cid, []))
+    pre_rev = st.rev
+    try:
+        yield
+        st.save_canvas(c)
+    except Exception:
+        dirty = (c != pre_canvas) or (st.rev != pre_rev)
+        c.clear()
+        c.update(pre_canvas)
+        if pre_undo:
+            st._undo[cid] = pre_undo
+        else:
+            st._undo.pop(cid, None)
+        if pre_redo:
+            st._redo[cid] = pre_redo
+        else:
+            st._redo.pop(cid, None)
+        if dirty:
+            try:
+                st.save_canvas(c)
+            except Exception:
+                pass
+        raise
+    new_undo = pre_undo + [pre_canvas]
+    del new_undo[:-MAX_UNDO]
+    st._undo[cid] = new_undo
+    st._redo.pop(cid, None)
+
+
+def _validate_widget_props(etype: str, props: dict) -> dict:
+    """Validate and normalize interactive widget & polygon properties (shared by standalone tools & batch)."""
+    if etype == "slider":
+        lo = float(props.get("min", 0.0))
+        hi = float(props.get("max", 100.0))
+        if hi <= lo:
+            raise ValueError("slider max must be greater than min")
+        props["min"], props["max"] = lo, hi
+        step_val = float(props.get("step", 1.0))
+        props["step"] = 1e-6 if step_val <= 1e-6 else step_val
+    elif etype == "toggle":
+        v = str(props.get("variant") or "switch").lower()
+        if v not in ("switch", "checkbox"):
+            raise ValueError("toggle variant must be 'switch' or 'checkbox'")
+        props["variant"] = v
+    elif etype == "input":
+        itype = str(props.get("input_type") or "text").lower()
+        if itype not in ("text", "password", "number", "email", "search"):
+            raise ValueError("input_type must be text, password, number, email or search")
+        props["input_type"] = itype
+    elif etype == "scroll":
+        d = str(props.get("direction") or "vertical").lower()
+        if d not in ("vertical", "horizontal", "both"):
+            raise ValueError("direction must be vertical, horizontal or both")
+        props["direction"] = d
+    elif etype == "dropdown":
+        raw_opts = _maybe_json(props.get("options"))
+        if raw_opts is None:
+            props["options"] = ["Option 1", "Option 2"]
+        elif not isinstance(raw_opts, list):
+            raise ValueError("dropdown options must be a list of strings")
+        else:
+            props["options"] = [str(o) for o in raw_opts]
+    elif etype == "polygon":
+        if not props.get("points") and (props.get("cx") is None or props.get("cy") is None or props.get("radius") is None):
+            raise ValueError("Give either points, or cx + cy + radius (+ sides) for a regular polygon")
+    return props
 
 
 
@@ -564,22 +667,29 @@ def create_canvas(name: str, width: int | None = None, height: int | None = None
     note = None
     if preset:
         pw, ph, safe, note = lay.preset(preset)
-        width, height = width or pw, height or ph
+        width = pw if width is None else width
+        height = ph if height is None else height
     if not width or not height:
         raise ValueError("give width and height, or a preset")
     st = store()
+    pb = _maybe_json(preview_background) if preview_background is not None else None
     canvas = st.create_canvas(name, width, height, _maybe_json(background))
     changed = False
-    if preview_background is not None:
-        canvas["preview_background"] = _maybe_json(preview_background)
-        changed = True
-    if preset:
-        canvas["device"] = str(preset).lower()
-        if any(safe):
-            canvas["safe_area"] = list(safe)
-        changed = True
-    if changed:
-        st.save_canvas(canvas)
+    try:
+        if pb is not None:
+            st._validate_background(dict(canvas, background=pb))
+            canvas["preview_background"] = pb
+            changed = True
+        if preset:
+            canvas["device"] = str(preset).lower()
+            if any(safe):
+                canvas["safe_area"] = list(safe)
+            changed = True
+        if changed:
+            st.save_canvas(canvas)
+    except Exception:
+        st.delete_canvas(canvas)
+        raise
     out = {"canvas": canvas["id"], "width": canvas["width"], "height": canvas["height"],
            "workspace": str(st.workspace)}
     if preset:
@@ -606,6 +716,7 @@ def get_canvas(canvas: str, details: bool = False, ids: list[str] | None = None)
     """
     st = store()
     c = st.get(canvas)
+    ids = _maybe_json(ids)
     items = []
     for el in c["elements"]:
         if ids and el["id"] not in ids:
@@ -630,7 +741,8 @@ def get_canvas(canvas: str, details: bool = False, ids: list[str] | None = None)
         out["active_layer"] = c.get("active_layer")
     if c.get("animations"):
         out["animations"] = sorted(c["animations"])
-    for key in ("device", "safe_area", "vars", "colors", "language", "pixel_art", "links"):
+    for key in ("preview_background", "device", "safe_area", "vars", "colors", "language", "pixel_art",
+                "links", "mode", "focus_order", "environment", "profile"):
         if c.get(key):
             out[key] = c[key]
     if c.get("states"):
@@ -687,107 +799,111 @@ def update_canvas(canvas: str, name: str | None = None, width: int | None = None
     """
     st = store()
     c = st.get(canvas)
-    if focus_order is not None:
-        order = _maybe_json(focus_order) or []
-        for fid in order:
-            st.find(c, str(fid))
-        if order:
-            c["focus_order"] = [str(f) for f in order]
-        else:
-            c.pop("focus_order", None)
-    if mode is not None:
-        if mode and mode not in (st.theme.get("modes") or {}):
-            raise ValueError(f"no mode '{mode}'. Modes: {', '.join(sorted(st.theme.get('modes') or {})) or '(none)'}")
-        if mode:
-            c["mode"] = mode
-        else:
-            c.pop("mode", None)
-    changes: dict = {"name": name, "width": width, "height": height}
-    if clear_background:
-        changes["background"] = None
-    elif background is not None:
-        changes["background"] = _maybe_json(background)
-    st.update_canvas(c, **changes)
-    if preview_background is not None:
-        pb = _maybe_json(preview_background)
-        if pb in ("", False, "none"):
-            c.pop("preview_background", None)
-        else:
-            c["preview_background"] = pb
-    safe_area, vars, colors, pixel_art = (_maybe_json(v) for v in (safe_area, vars, colors, pixel_art))
-    if safe_area is not None:
-        if not isinstance(safe_area, list) or len(safe_area) != 4:
-            raise ValueError("safe_area must be [left, top, right, bottom]")
-        c["safe_area"] = [float(v) for v in safe_area]
-    for key, value in (("vars", vars), ("colors", colors)):
-        if value is not None:
-            if not isinstance(value, dict):
-                raise ValueError(f"{key} must be an object")
-            merged = dict(c.get(key) or {})
-            for k2, v2 in value.items():
-                if v2 is None:
-                    merged.pop(k2, None)
-                else:
-                    merged[k2] = v2 if key == "colors" else str(v2)
-            if key == "colors":
-                from .colors import parse_color
-                ctx = {**st.theme.get("colors", {}), **merged}
-                for v2 in merged.values():
-                    parse_color(v2, ctx)
-            c[key] = merged
-    if language is not None:
-        c["language"] = language or None
-    if pixel_art is not None:
-        if pixel_art is False:
-            c.pop("pixel_art", None)
-        else:
-            c["pixel_art"] = pixel_art if isinstance(pixel_art, dict) else True
-            st.renderer(c, 0.25).render()
-    env_cfg = _maybe_json(environment)
-    if env_cfg is not None:
-        if not isinstance(env_cfg, dict):
-            raise ValueError('environment must be an object, e.g. {"env_map": "scene.hdr", "rotation": 45}')
-        if not env_cfg:
-            c.pop("environment", None)
-        else:
-            merged_env = dict(c.get("environment") or {})
-            for ek, ev in env_cfg.items():
-                if ev is None:
-                    merged_env.pop(ek, None)
-                else:
-                    merged_env[ek] = ev
-            if merged_env.get("env_map"):
-                ep = Path(str(merged_env["env_map"])).expanduser()
-                if not ep.is_file():
-                    raise ValueError(f"environment.env_map file not found: {ep}")
-                merged_env["env_map"] = str(ep.resolve())
-            if merged_env:
-                c["environment"] = merged_env
+    with _atomic_canvas_op(st, c):
+        if focus_order is not None:
+            order = _maybe_json(focus_order) or []
+            if not isinstance(order, list):
+                raise ValueError("focus_order must be a list of element ids")
+            for fid in order:
+                st.find(c, str(fid))
+            if order:
+                c["focus_order"] = [str(f) for f in order]
             else:
+                c.pop("focus_order", None)
+        if mode is not None:
+            if mode and mode not in (st.theme.get("modes") or {}):
+                raise ValueError(f"no mode '{mode}'. Modes: {', '.join(sorted(st.theme.get('modes') or {})) or '(none)'}")
+            if mode:
+                c["mode"] = mode
+            else:
+                c.pop("mode", None)
+        changes: dict = {"name": name, "width": width, "height": height}
+        if clear_background:
+            changes["background"] = None
+        elif background is not None:
+            changes["background"] = _maybe_json(background)
+        st.update_canvas(c, **changes)
+        if preview_background is not None:
+            pb = _maybe_json(preview_background)
+            if pb in ("", False, "none"):
+                c.pop("preview_background", None)
+            else:
+                st._validate_background(dict(c, background=pb))
+                c["preview_background"] = pb
+        safe_area, vars, colors, pixel_art = (_maybe_json(v) for v in (safe_area, vars, colors, pixel_art))
+        if safe_area is not None:
+            if not isinstance(safe_area, list) or len(safe_area) != 4:
+                raise ValueError("safe_area must be [left, top, right, bottom]")
+            c["safe_area"] = [float(v) for v in safe_area]
+        for key, value in (("vars", vars), ("colors", colors)):
+            if value is not None:
+                if not isinstance(value, dict):
+                    raise ValueError(f"{key} must be an object")
+                merged = dict(c.get(key) or {})
+                for k2, v2 in value.items():
+                    if v2 is None:
+                        merged.pop(k2, None)
+                    else:
+                        merged[k2] = v2 if key == "colors" else str(v2)
+                if key == "colors":
+                    from .colors import parse_color
+                    ctx = {**st.theme.get("colors", {}), **merged}
+                    for v2 in merged.values():
+                        parse_color(v2, ctx)
+                c[key] = merged
+        if language is not None:
+            c["language"] = language or None
+        if pixel_art is not None:
+            if pixel_art is False:
+                c.pop("pixel_art", None)
+            else:
+                c["pixel_art"] = pixel_art if isinstance(pixel_art, dict) else True
+                st.renderer(c, 0.25).render()
+        env_cfg = _maybe_json(environment)
+        if env_cfg is not None:
+            if not isinstance(env_cfg, dict):
+                raise ValueError('environment must be an object, e.g. {"env_map": "scene.hdr", "rotation": 45}')
+            if not env_cfg:
                 c.pop("environment", None)
-    if quality is not None or style_preset is not None:
-        from . import profiles
-        prof = dict(c.get("profile") or {})
-        if quality is not None:
-            nq = profiles.normalize_quality(quality)
-            if nq:
-                prof["quality"] = nq
             else:
-                prof.pop("quality", None)
-        if style_preset is not None:
-            nsp = profiles.normalize_style_preset(style_preset)
-            if nsp:
-                prof["style_preset"] = nsp
+                merged_env = dict(c.get("environment") or {})
+                for ek, ev in env_cfg.items():
+                    if ev is None:
+                        merged_env.pop(ek, None)
+                    else:
+                        merged_env[ek] = ev
+                if merged_env.get("env_map"):
+                    ep = Path(str(merged_env["env_map"])).expanduser()
+                    if not ep.is_file():
+                        raise ValueError(f"environment.env_map file not found: {ep}")
+                    merged_env["env_map"] = str(ep.resolve())
+                if merged_env:
+                    c["environment"] = merged_env
+                else:
+                    c.pop("environment", None)
+        if quality is not None or style_preset is not None:
+            from . import profiles
+            prof = dict(c.get("profile") or {})
+            if quality is not None:
+                nq = profiles.normalize_quality(quality)
+                if nq:
+                    prof["quality"] = nq
+                else:
+                    prof.pop("quality", None)
+            if style_preset is not None:
+                nsp = profiles.normalize_style_preset(style_preset)
+                if nsp:
+                    prof["style_preset"] = nsp
+                else:
+                    prof.pop("style_preset", None)
+            if prof:
+                c["profile"] = prof
             else:
-                prof.pop("style_preset", None)
-        if prof:
-            c["profile"] = prof
-        else:
-            c.pop("profile", None)
-    st.save_canvas(c)
+                c.pop("profile", None)
     out = {"canvas": c["id"], "name": c["name"], "width": c["width"], "height": c["height"],
            "background": c.get("background")}
-    for key in ("safe_area", "vars", "colors", "language", "pixel_art", "environment", "profile"):
+    for key in ("preview_background", "safe_area", "vars", "colors", "language", "pixel_art",
+                "mode", "focus_order", "environment", "profile"):
         if c.get(key):
             out[key] = c[key]
     return out
@@ -816,16 +932,24 @@ def fit_canvas(canvas: str, padding: float = 0, include_animations: bool = True)
 @tool
 def delete_canvas(canvas: str):
     """Delete a canvas and its saved project file. Exported PNGs are not touched.
-    Refuses while other canvases still place it with add_instance (it names them)."""
+    Refuses while other canvases still place it with add_instance (directly or via slots; it names them)."""
     st = store()
     c = st.get(canvas)
-    users = sorted({other["id"] for other in st.canvases.values() if other is not c
-                    for e in other["elements"] if e["type"] == "instance" and e.get("source") == c["id"]})
+    cid = c["id"]
+    users = sorted({
+        other["id"]
+        for other in st.canvases.values() if other is not c
+        for e in other["elements"]
+        if e["type"] == "instance" and (
+            e.get("source") == cid
+            or any(slugify(str(sv)) == cid for sv in (e.get("slots") or {}).values() if sv)
+        )
+    })
     if users:
-        raise ValueError(f"canvas '{c['id']}' is used as an instance on: {', '.join(users)}. "
+        raise ValueError(f"canvas '{cid}' is used as an instance on: {', '.join(users)}. "
                          "Delete or change those instances first.")
     st.delete_canvas(c)
-    return {"deleted": c["id"]}
+    return {"deleted": cid}
 
 
 
@@ -910,7 +1034,7 @@ def set_layer(canvas: str, layer: str, ids: list[str] | None = None, group: str 
     all layers. Their order among themselves is kept."""
     st = store()
     c = st.get(canvas)
-    elements = st.select(c, ids, group)
+    elements = st.select(c, _maybe_json(ids), group)
     name = None if layer.strip().lower() == "base" else st.get_layer(c, layer)["name"]
     st.assign_layer(c, elements, name)
     return {"layer": name or "base", "moved": [e["id"] for e in elements], "layers_bottom_to_top": _layer_list(c)}
@@ -1047,8 +1171,12 @@ def _ticks(c: dict, args: dict) -> dict:
         start, end, count = float(a["start_angle"]), float(a["end_angle"]), int(a["count"])
     except KeyError as exc:
         raise ValueError(f"add_ticks is missing {exc}") from exc
+    if count < 2:
+        raise ValueError("ticks need count >= 2")
     length, width = float(a.get("length", 8)), float(a.get("width", 2))
     major_every = int(a.get("major_every", 0) or 0)
+    if major_every < 0:
+        raise ValueError("major_every must be >= 0")
     major_length = float(a.get("major_length", length * 1.8))
     major_width = float(a.get("major_width", width * 1.5))
     base = slugify(a["id"], "ticks") if a.get("id") else None
@@ -1084,7 +1212,7 @@ def _ticks(c: dict, args: dict) -> dict:
                              f"{'major ' if major_every >= 1 else ''}ticks to label")
         size = float(a.get("label_size", 14))
         label_radius = float(a.get("label_radius", radius - (major_length if major_every >= 1 else length) - size * 0.95))
-        step = (end - start) / (eff_count if full else count - 1)
+        step = (end - start) / (eff_count if full else max(1, count - 1))
         for n, (i, text) in enumerate(zip(positions, labels)):
             ang = math.radians(start + step * i)
             label = dict(text=str(text), x=round(cx + label_radius * math.cos(ang), 2),
@@ -1125,19 +1253,13 @@ def add_ticks(canvas: str, cx: float, cy: float, radius: float, start_angle: flo
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         result = _ticks(c, dict(cx=cx, cy=cy, radius=radius, start_angle=start_angle, end_angle=end_angle, count=count,
                                 length=length, width=width, color=color, major_every=major_every,
                                 major_length=major_length, major_width=major_width, major_color=major_color,
                                 labels=labels, label_radius=label_radius, label_size=label_size,
                                 label_font=label_font, label_weight=label_weight, label_italic=label_italic,
                                 label_color=label_color, style=style, id=id, group=group, layer=layer))
-    except Exception:
-        st.drop_checkpoint(c)
-        st.save_canvas(c)
-        raise
-    st.save_canvas(c)
     return result
 
 
@@ -1322,14 +1444,8 @@ def add_svg(canvas: str, svg: str, x: float = 0, y: float = 0, width: float | No
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         result = _svg_elements(c, svg, x, y, width, height, color, group, id_prefix, layer, detail)
-    except Exception:
-        st.drop_checkpoint(c)
-        st.save_canvas(c)
-        raise
-    st.save_canvas(c)
     return result
 
 
@@ -1366,7 +1482,6 @@ def import_screenshot(path: str, canvas: str | None = None, max_width: int = 128
         cid = f"{cid}_{n}"
     c = st.create_canvas(cid, info["width"], info["height"],
                          background="$ss_bg" if (extract_theme and bind_tokens and "ss_bg" in theme_tokens) else info["background"])
-    st.checkpoint(c)
     created_shapes: list[str] = []
     created_texts: list[str] = []
     try:
@@ -1381,7 +1496,7 @@ def import_screenshot(path: str, canvas: str | None = None, max_width: int = 128
             el, _ = st.add_element(c, etype, _prepare(etype, item), checkpoint=False)
             created_texts.append(el["id"])
     except Exception:
-        st.drop_checkpoint(c)
+        st.delete_canvas(c)
         raise
     st.save_canvas(c)
     notes = []
@@ -1440,7 +1555,6 @@ def _prepare_update(el: dict, props: dict) -> dict:
             patch["stroke"] = stroke
         if isinstance(el.get("style"), str):
             patch = {"use": el["style"], **patch}
-            el["style"] = {"use": el["style"]}
         props["style"] = patch
     return props
 
@@ -1450,7 +1564,7 @@ def delete_elements(canvas: str, ids: list[str] | None = None, group: str | None
     """Delete elements by ids, or every element in a group."""
     st = store()
     c = st.get(canvas)
-    return {"deleted": st.delete_elements(c, st.select(c, ids, group))}
+    return {"deleted": st.delete_elements(c, st.select(c, _maybe_json(ids), group))}
 
 
 @tool
@@ -1468,13 +1582,8 @@ def boolean_elements(canvas: str, ids: list[str], op: str = "union", id: str | N
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         el, warnings = _boolean(c, ids, op, id, style, keep_originals)
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return _summary(st, c, el, warnings)
 
 
@@ -1536,7 +1645,7 @@ def move_elements(canvas: str, dx: float, dy: float, ids: list[str] | None = Non
     """Move elements (by ids, or a whole group) by (dx, dy)."""
     st = store()
     c = st.get(canvas)
-    elements = st.select(c, ids, group)
+    elements = st.select(c, _maybe_json(ids), group)
     st.move_elements(c, elements, dx, dy)
     return {"moved": [_summary(st, c, e) for e in elements]}
 
@@ -1563,62 +1672,59 @@ def align_elements(canvas: str, ids: list[str], align: str | None = None, distri
     """
     st = store()
     c = st.get(canvas)
-    elements = st.select(c, ids)
+    elements = st.select(c, _maybe_json(ids))
     r = st.renderer(c)
     boxes = {e["id"]: r.element_box(e) for e in elements}
-    st.checkpoint(c)
-    if align:
-        if relative_to == "canvas":
-            ref = (0.0, 0.0, float(c["width"]), float(c["height"]))
-        elif relative_to == "selection":
-            ref = (min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values()),
-                   max(b[2] for b in boxes.values()), max(b[3] for b in boxes.values()))
-        else:
-            ref = r.element_box(st.find(c, relative_to))
-        modes = ["center-x", "center-y"] if align == "center" else [align]
-        for mode in modes:
-            for e in elements:
-                if e["id"] == relative_to:
-                    continue
-                b = boxes[e["id"]]
-                dx = dy = 0.0
-                if mode == "left":
-                    dx = ref[0] - b[0]
-                elif mode == "right":
-                    dx = ref[2] - b[2]
-                elif mode == "center-x":
-                    dx = (ref[0] + ref[2]) / 2 - (b[0] + b[2]) / 2
-                elif mode == "top":
-                    dy = ref[1] - b[1]
-                elif mode == "bottom":
-                    dy = ref[3] - b[3]
-                elif mode == "center-y":
-                    dy = (ref[1] + ref[3]) / 2 - (b[1] + b[3]) / 2
-                else:
-                    st.drop_checkpoint(c)
-                    raise ValueError("align must be left, center-x, right, top, center-y, bottom or center")
-                st.shift(e, dx, dy)
-                boxes[e["id"]] = (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
-    if distribute:
-        axis = 0 if distribute == "horizontal" else 1 if distribute == "vertical" else None
-        if axis is None:
-            st.drop_checkpoint(c)
-            raise ValueError("distribute must be 'horizontal' or 'vertical'")
-        ordered = sorted(elements, key=lambda e: boxes[e["id"]][axis])
-        if len(ordered) >= 2:
-            sizes = [boxes[e["id"]][axis + 2] - boxes[e["id"]][axis] for e in ordered]
-            start = boxes[ordered[0]["id"]][axis]
-            if gap is None:
-                end = boxes[ordered[-1]["id"]][axis + 2]
-                gap_value = (end - start - sum(sizes)) / (len(ordered) - 1)
+    with _atomic_canvas_op(st, c):
+        if align:
+            if relative_to == "canvas":
+                ref = (0.0, 0.0, float(c["width"]), float(c["height"]))
+            elif relative_to == "selection":
+                ref = (min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values()),
+                       max(b[2] for b in boxes.values()), max(b[3] for b in boxes.values()))
             else:
-                gap_value = float(gap)
-            pos = start
-            for e, size in zip(ordered, sizes):
-                delta = pos - boxes[e["id"]][axis]
-                st.shift(e, delta if axis == 0 else 0.0, delta if axis == 1 else 0.0)
-                pos += size + gap_value
-    st.save_canvas(c)
+                ref = r.element_box(st.find(c, relative_to))
+            modes = ["center-x", "center-y"] if align == "center" else [align]
+            for mode in modes:
+                for e in elements:
+                    if e["id"] == relative_to:
+                        continue
+                    b = boxes[e["id"]]
+                    dx = dy = 0.0
+                    if mode == "left":
+                        dx = ref[0] - b[0]
+                    elif mode == "right":
+                        dx = ref[2] - b[2]
+                    elif mode == "center-x":
+                        dx = (ref[0] + ref[2]) / 2 - (b[0] + b[2]) / 2
+                    elif mode == "top":
+                        dy = ref[1] - b[1]
+                    elif mode == "bottom":
+                        dy = ref[3] - b[3]
+                    elif mode == "center-y":
+                        dy = (ref[1] + ref[3]) / 2 - (b[1] + b[3]) / 2
+                    else:
+                        raise ValueError("align must be left, center-x, right, top, center-y, bottom or center")
+                    st.shift(e, dx, dy)
+                    boxes[e["id"]] = (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+        if distribute:
+            axis = 0 if distribute == "horizontal" else 1 if distribute == "vertical" else None
+            if axis is None:
+                raise ValueError("distribute must be 'horizontal' or 'vertical'")
+            ordered = sorted(elements, key=lambda e: boxes[e["id"]][axis])
+            if len(ordered) >= 2:
+                sizes = [boxes[e["id"]][axis + 2] - boxes[e["id"]][axis] for e in ordered]
+                start = boxes[ordered[0]["id"]][axis]
+                if gap is None:
+                    end = boxes[ordered[-1]["id"]][axis + 2]
+                    gap_value = (end - start - sum(sizes)) / (len(ordered) - 1)
+                else:
+                    gap_value = float(gap)
+                pos = start
+                for e, size in zip(ordered, sizes):
+                    delta = pos - boxes[e["id"]][axis]
+                    st.shift(e, delta if axis == 0 else 0.0, delta if axis == 1 else 0.0)
+                    pos += size + gap_value
     return {"elements": [_summary(st, c, e) for e in elements]}
 
 
@@ -1659,7 +1765,7 @@ def add_icon(canvas: str, name: str, x: float, y: float, size: float = 28,
              origin: list[float] | None = None):
     """Place a crisp built-in 24x24 pure-MIT vector icon as an editable native path element.
 
-    Supports 100+ UI, media, RPG, FPS, racing and desktop icons (heart, shield, sword, crown, gem,
+    Supports 142 UI, media, RPG, FPS, racing and desktop icons (heart, shield, sword, crown, gem,
     coin, potion, chest, skull, star, trophy, crosshair, gauge, settings, search, home, menu, close,
     check, plus, lock, unlock, bell, user, play, pause, volume, mic, wifi, battery, sun, moon,
     cart, gift, rocket, cpu, sparkles...). Read uiforge://icons for the full catalog.
@@ -1943,8 +2049,10 @@ def _add_button_op(st: Store, c: dict, args: dict) -> dict:
 
 
 def _add_progress_bar_op(st: Store, c: dict, args: dict) -> dict:
+    from . import profiles
     from .components import progress_bar_operations
-    sp = str(c.get("style_preset") or st.theme.get("style_preset") or "scifi")
+    prof = profiles.resolve_profile(st.theme, c)
+    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
     built = progress_bar_operations(
         args["x"], args["y"], args.get("width", 240), args.get("height", 16),
         value=args.get("value", 75.0), max_value=args.get("max_value", 100.0),
@@ -2002,17 +2110,12 @@ def add_button(canvas: str, x: float, y: float, width: float = 180, height: floa
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_button_op(st, c, dict(
             x=x, y=y, width=width, height=height, label=label, icon=icon, keycap=keycap, variant=variant,
             corner=corner, radius=radius, accent=accent, font=font, size=size, link=link, sfx=sfx,
             states=states, id=id, group=group, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
@@ -2022,7 +2125,7 @@ def add_progress_bar(canvas: str, x: float, y: float, width: float = 240, height
                      show_value: bool = True, value_format: str | None = None, color: str | None = None,
                      track_color: str = "#0b1322@0.92", low_color: str | None = None, low_threshold: float = 0.3,
                      bind_value: str | None = None, bind_max: str | None = None, corner: str = "round",
-                     radius: float | None = None, font: str = "Rajdhani",
+                     radius: float | None = None, font: str | None = None,
                      id: str | None = None, group: str | None = None, layer: str | None = None):
     """Build a complete game HUD progress/health/shield/XP bar in one call (track + clipped fill + label + bindings).
 
@@ -2031,24 +2134,21 @@ def add_progress_bar(canvas: str, x: float, y: float, width: float = 240, height
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_progress_bar_op(st, c, dict(
             x=x, y=y, width=width, height=height, value=value, max_value=max_value, label=label,
             show_value=show_value, value_format=value_format, color=color, track_color=track_color,
             low_color=low_color, low_threshold=low_threshold, bind_value=bind_value, bind_max=bind_max,
             corner=corner, radius=radius, font=font, id=id, group=group, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
 def _add_gauge_op(st: Store, c: dict, args: dict) -> dict:
+    from . import profiles
     from .components import gauge_operations
-    sp = str(c.get("style_preset") or st.theme.get("style_preset") or "scifi")
+    prof = profiles.resolve_profile(st.theme, c)
+    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
     cx = args["cx"] if "cx" in args else (float(args.get("x", 0)) + float(args.get("radius", 90)))
     cy = args["cy"] if "cy" in args else (float(args.get("y", 0)) + float(args.get("radius", 90)))
     built = gauge_operations(
@@ -2102,9 +2202,10 @@ def _add_gauge_op(st: Store, c: dict, args: dict) -> dict:
 
 
 def _add_slot_op(st: Store, c: dict, args: dict) -> dict:
-    import copy
+    from . import profiles
     from .components import slot_operations
-    sp = str(c.get("style_preset") or st.theme.get("style_preset") or "scifi")
+    prof = profiles.resolve_profile(st.theme, c)
+    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
     built = slot_operations(
         args["x"], args["y"], width=float(args.get("width", 180.0)), height=float(args.get("height", 74.0)),
         icon=args.get("icon"), label=args.get("label", "Ability"), sublabel=args.get("sublabel"),
@@ -2150,9 +2251,11 @@ def _add_slot_op(st: Store, c: dict, args: dict) -> dict:
 
 
 def _add_tabs_op(st: Store, c: dict, args: dict) -> dict:
+    from . import profiles
     from .components import tabs_operations
-    sp = str(c.get("style_preset") or st.theme.get("style_preset") or "scifi")
-    q = str(c.get("quality") or st.theme.get("quality") or "advanced")
+    prof = profiles.resolve_profile(st.theme, c)
+    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    q = profiles.normalize_quality(args.get("quality")) or prof["quality"]
     built = tabs_operations(
         args["x"], args["y"], _maybe_json(args["items"]),
         width=args.get("width"), height=float(args.get("height", 42.0)),
@@ -2176,8 +2279,10 @@ def _add_tabs_op(st: Store, c: dict, args: dict) -> dict:
 
 
 def _add_stat_card_op(st: Store, c: dict, args: dict) -> dict:
+    from . import profiles
     from .components import stat_card_operations
-    sp = str(c.get("style_preset") or st.theme.get("style_preset") or "scifi")
+    prof = profiles.resolve_profile(st.theme, c)
+    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
     built = stat_card_operations(
         args["x"], args["y"], width=args.get("width"), height=args.get("height"),
         label=args.get("label", "METRIC"), value=str(args.get("value", "100")),
@@ -2222,7 +2327,10 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
     cur_row: list[tuple[int, int, str, dict, float, float, float]] = []
     col_cursor = 0
     for idx, raw_ch in enumerate(children):
-        ch = dict(_maybe_json(raw_ch))
+        parsed_ch = _maybe_json(raw_ch)
+        if not isinstance(parsed_ch, dict):
+            raise ValueError(f"add_grid child {idx} must be an op object")
+        ch = dict(parsed_ch)
         cop = ch.pop("op", None)
         if not cop:
             raise ValueError("every add_grid child must specify 'op'")
@@ -2248,11 +2356,16 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
 
     cur_y = float(round(sy))
     child_results: list[dict] = []
+    child_warnings: list[str] = []
+    _NO_AUTO_WIDTH = ("add_toggle", "add_text", "add_icon", "add_ellipse", "add_arc", "add_ticks", "add_line", "add_polygon")
+    _NO_AUTO_HEIGHT = ("add_text", "add_toggle", "add_slider", "add_progress_bar", "add_icon", "add_ellipse", "add_arc", "add_ticks")
     for row_items in rows_data:
         row_top = max(it[6] for it in row_items)
-        row_h = fixed_row_h if fixed_row_h is not None else max(it[5] for it in row_items)
+        row_inner_h = max(it[5] for it in row_items)
+        row_total_h = max(fixed_row_h, row_top + 24.0) if fixed_row_h is not None else (row_top + row_inner_h)
+        row_box_h = max(24.0, row_total_h - row_top)
         for idx, col_i, cop, ch, span_w, ch_h, top_pad in row_items:
-            if cop in ("add_button", "add_progress_bar", "add_slot", "add_stat_card", "add_gauge"):
+            if cop in ("add_button", "add_progress_bar", "add_slot", "add_stat_card", "add_gauge", "add_tabs"):
                 if "id" not in ch and group:
                     ch["id"] = f"{group}_{cop[4:]}_{idx}"
             elif group and "group" not in ch:
@@ -2262,26 +2375,32 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
             cx_pos = float(round(sx + col_i * (cell_w + col_gap)))
             cy_pos = float(round(cur_y + row_top))
             if cop == "add_gauge":
-                rad = min(span_w, row_h) * 0.45 if "radius" not in ch else float(ch["radius"])
+                rad = min(span_w, row_box_h) * 0.45 if "radius" not in ch else float(ch["radius"])
                 ch.setdefault("cx", float(round(cx_pos + span_w * 0.5)))
-                ch.setdefault("cy", float(round(cy_pos + row_h * 0.5)))
+                ch.setdefault("cy", float(round(cy_pos + row_box_h * 0.5)))
                 ch.setdefault("radius", round(rad, 1))
             else:
                 ch.setdefault("x", cx_pos)
                 ch.setdefault("y", cy_pos)
-                if cop != "add_toggle" and cop != "add_text":
+                if cop not in _NO_AUTO_WIDTH:
                     ch.setdefault("width", span_w)
-                if fixed_row_h is not None and cop not in ("add_text", "add_toggle", "add_slider", "add_progress_bar"):
-                    ch.setdefault("height", float(round(max(24.0, fixed_row_h - row_top))))
-            child_results.append(_exec_batch_op(st, c, cop, ch, frame_boxes))
-        cur_y += float(round(row_top + row_h + row_gap))
+                if fixed_row_h is not None and cop not in _NO_AUTO_HEIGHT:
+                    ch.setdefault("height", float(round(row_box_h)))
+            res_c = _exec_batch_op(st, c, cop, ch, frame_boxes)
+            child_results.append(res_c)
+            if isinstance(res_c, dict):
+                child_warnings.extend(str(w) for w in (res_c.get("warnings") or []))
+        cur_y += float(round(row_total_h + row_gap))
     total_h = round(max(0.0, cur_y - row_gap - float(args.get("y", 0)) + pad), 2)
-    return {
+    out: dict[str, Any] = {
         "cols": cols, "rows": len(rows_data), "count": len(child_results),
         "results": child_results,
         "bbox": [round(float(args.get("x", 0)), 2), round(float(args.get("y", 0)), 2),
                  round(float(args.get("width") or 400), 2), total_h],
     }
+    if child_warnings:
+        out["warnings"] = sorted(set(child_warnings))
+    return out
 
 
 def _add_split_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[float]]) -> dict:
@@ -2305,44 +2424,69 @@ def _add_split_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
         frame_boxes[nm] = list(bx)
         persisted[nm] = list(bx)
     region_results: dict[str, list[dict]] = {}
+    child_warnings: list[str] = []
     children_spec = _maybe_json(args.get("children"))
     layer = args.get("layer")
     if isinstance(children_spec, list):
+        if len(children_spec) > len(boxes):
+            raise ValueError(f"add_split got {len(children_spec)} child region lists for only {len(boxes)} split tracks")
         for i, ops_in_region in enumerate(children_spec):
-            if i >= len(boxes) or not ops_in_region:
+            if not ops_in_region:
                 continue
             nm = str(names[i]) if i < len(names) else f"{base}_{i}"
             ops_list = ops_in_region if isinstance(ops_in_region, list) else [ops_in_region]
             out_r = []
             for raw_op in ops_list:
-                ch = dict(_maybe_json(raw_op))
+                parsed_op = _maybe_json(raw_op)
+                if not isinstance(parsed_op, dict):
+                    raise ValueError(f"split region '{nm}' child must be an op object")
+                ch = dict(parsed_op)
                 cop = ch.pop("op", None)
                 if not cop:
                     raise ValueError(f"split region '{nm}' child missing 'op'")
                 ch.setdefault("in", nm)
                 if layer and "layer" not in ch:
                     ch["layer"] = layer
-                out_r.append(_exec_batch_op(st, c, cop, ch, frame_boxes))
+                res_c = _exec_batch_op(st, c, cop, ch, frame_boxes)
+                out_r.append(res_c)
+                if isinstance(res_c, dict):
+                    child_warnings.extend(str(w) for w in (res_c.get("warnings") or []))
             region_results[nm] = out_r
     elif isinstance(children_spec, dict):
+        unknown_regions = [nm for nm in children_spec if nm not in named_boxes]
+        if unknown_regions:
+            raise ValueError(
+                f"add_split children key(s) {', '.join(repr(k) for k in unknown_regions)} do not match "
+                f"region names ({', '.join(named_boxes)})"
+            )
         for nm, ops_in_region in children_spec.items():
-            if nm not in named_boxes or not ops_in_region:
+            if not ops_in_region:
                 continue
             ops_list = ops_in_region if isinstance(ops_in_region, list) else [ops_in_region]
             out_r = []
             for raw_op in ops_list:
-                ch = dict(_maybe_json(raw_op))
+                parsed_op = _maybe_json(raw_op)
+                if not isinstance(parsed_op, dict):
+                    raise ValueError(f"split region '{nm}' child must be an op object")
+                ch = dict(parsed_op)
                 cop = ch.pop("op", None)
                 if not cop:
                     raise ValueError(f"split region '{nm}' child missing 'op'")
                 ch.setdefault("in", nm)
                 if layer and "layer" not in ch:
                     ch["layer"] = layer
-                out_r.append(_exec_batch_op(st, c, cop, ch, frame_boxes))
+                res_c = _exec_batch_op(st, c, cop, ch, frame_boxes)
+                out_r.append(res_c)
+                if isinstance(res_c, dict):
+                    child_warnings.extend(str(w) for w in (res_c.get("warnings") or []))
             region_results[nm] = out_r
+    elif children_spec is not None:
+        raise ValueError("add_split children must be a list of region op lists or a {region_name: [ops]} dict")
     out: dict[str, Any] = {"direction": direction, "boxes": named_boxes, "bbox": [x, y, width, height]}
     if region_results:
         out["regions"] = {k: len(v) for k, v in region_results.items()}
+    if child_warnings:
+        out["warnings"] = sorted(set(child_warnings))
     return out
 
 
@@ -2368,7 +2512,10 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
     # Pre-measure children to resolve flex / height:"fill" / width:"fill" / spacer & justify!
     measured: list[dict[str, Any]] = []
     for idx, raw_ch in enumerate(children):
-        ch = dict(_maybe_json(raw_ch))
+        parsed_ch = _maybe_json(raw_ch)
+        if not isinstance(parsed_ch, dict):
+            raise ValueError(f"add_stack child {idx} must be an op object")
+        ch = dict(parsed_ch)
         cop = ch.pop("op", None)
         if not cop:
             raise ValueError("every add_stack child must specify 'op'")
@@ -2398,14 +2545,15 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
         for m in measured:
             if m["flex"] > 0:
                 share = max(0.0 if m["op"] == "spacer" else 24.0, rem * (m["flex"] / total_flex))
+                snapped = float(round(share))
                 if direction == "column":
-                    m["h"] = round(share, 2)
+                    m["h"] = snapped
                     if m["op"] != "spacer":
-                        m["ch"]["height"] = m["h"]
+                        m["ch"]["height"] = snapped
                 else:
-                    m["w"] = round(share, 2)
+                    m["w"] = snapped
                     if m["op"] != "spacer":
-                        m["ch"]["width"] = m["w"]
+                        m["ch"]["width"] = snapped
 
     # Justify offset & effective gap along main axis
     eff_gap = gap
@@ -2428,6 +2576,9 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
     cur_y = sy + (lead_offset if direction == "column" else 0.0)
     max_x, max_y = sx, sy
     child_results: list[dict] = []
+    child_warnings: list[str] = []
+    _NO_STRETCH_W = ("add_toggle", "add_gauge", "add_text", "add_icon", "add_ellipse", "add_arc", "add_ticks", "add_line", "add_polygon")
+    _NO_STRETCH_H = ("add_gauge", "add_text", "add_icon", "add_toggle", "add_slider", "add_ellipse", "add_arc", "add_ticks", "add_line", "add_polygon")
     for m in measured:
         idx, cop, ch, cw, ch_h, top_pad = m["idx"], m["op"], m["ch"], m["w"], m["h"], m["top_pad"]
         if cop == "spacer":
@@ -2436,9 +2587,9 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
             else:
                 cur_x += cw + eff_gap
             continue
-        # Never share a stack group across composite interactive widgets (buttons/bars/slots/cards/gauges),
+        # Never share a stack group across composite interactive widgets (buttons/bars/slots/cards/gauges/tabs),
         # otherwise every stacked button's click interaction would fire simultaneously on group:<stack>.
-        if cop in ("add_button", "add_progress_bar", "add_slot", "add_stat_card", "add_gauge"):
+        if cop in ("add_button", "add_progress_bar", "add_slot", "add_stat_card", "add_gauge", "add_tabs"):
             if "id" not in ch and group:
                 ch["id"] = f"{group}_{cop[4:]}_{idx}"
         elif group and "group" not in ch:
@@ -2453,7 +2604,7 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
             ch.setdefault("width", float(round(avail_w)))
         if direction == "column":
             if (align == "stretch" or str(ch.get("width", "")).lower() in ("fill", "100%")) and avail_w is not None:
-                if cop not in ("add_toggle", "add_gauge"):
+                if cop not in _NO_STRETCH_W:
                     cw = avail_w
                     ch["width"] = float(round(avail_w))
             cx_pos = cur_x
@@ -2468,30 +2619,33 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
                 ch.setdefault("cy", float(round(cy_pos + ch_h * 0.5)))
             elif cop == "add_text" and align == "center" and avail_w is not None and "anchor" not in ch:
                 ch["x"] = float(round(cur_x + avail_w * 0.5))
-                ch["anchor"] = "center"
+                ch["anchor"] = "top-center"
             else:
                 ch.setdefault("x", float(round(cx_pos)))
             if cop != "add_gauge":
                 ch.setdefault("y", cy_pos)
             res = _exec_batch_op(st, c, cop, ch, frame_boxes)
             child_results.append(res)
+            if isinstance(res, dict):
+                child_warnings.extend(str(w) for w in (res.get("warnings") or []))
             realized_bottom = cy_pos + ch_h
-            if isinstance(res, dict) and isinstance(res.get("bbox"), list) and len(res["bbox"]) == 4:
-                realized_bottom = max(realized_bottom, float(res["bbox"][1]) + float(res["bbox"][3]))
+            rb = (res.get("bbox") or res.get("bbox_xywh")) if isinstance(res, dict) else None
+            if isinstance(rb, list) and len(rb) == 4:
+                realized_bottom = max(realized_bottom, float(rb[1]) + float(rb[3]))
             cur_y = float(round(realized_bottom + eff_gap))
             max_x = max(max_x, cx_pos + cw)
             max_y = max(max_y, realized_bottom)
         else:
             if (align == "stretch" or str(ch.get("height", "")).lower() in ("fill", "100%")) and avail_h is not None:
-                if cop != "add_gauge":
-                    ch_h = avail_h
-                    ch["height"] = float(round(avail_h))
+                if cop not in _NO_STRETCH_H:
+                    ch_h = max(24.0, avail_h - top_pad)
+                    ch["height"] = float(round(ch_h))
             cy_pos = float(round(cur_y + top_pad))
             if avail_h is not None:
                 if align == "center":
-                    cy_pos = float(round(cur_y + max(0.0, (avail_h - ch_h) * 0.5)))
+                    cy_pos = float(round(cur_y + top_pad + max(0.0, (avail_h - (ch_h + top_pad)) * 0.5)))
                 elif align == "end":
-                    cy_pos = float(round(cur_y + max(0.0, avail_h - ch_h)))
+                    cy_pos = float(round(cur_y + max(top_pad, avail_h - ch_h)))
             if cop == "add_gauge":
                 ch.setdefault("cx", float(round(cur_x + cw * 0.5)))
                 ch.setdefault("cy", float(round(cy_pos + ch_h * 0.5)))
@@ -2500,19 +2654,25 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
                 ch.setdefault("y", cy_pos)
             res = _exec_batch_op(st, c, cop, ch, frame_boxes)
             child_results.append(res)
+            if isinstance(res, dict):
+                child_warnings.extend(str(w) for w in (res.get("warnings") or []))
             realized_right = cur_x + cw
-            if isinstance(res, dict) and isinstance(res.get("bbox"), list) and len(res["bbox"]) == 4:
-                realized_right = max(realized_right, float(res["bbox"][0]) + float(res["bbox"][2]))
+            rb = (res.get("bbox") or res.get("bbox_xywh")) if isinstance(res, dict) else None
+            if isinstance(rb, list) and len(rb) == 4:
+                realized_right = max(realized_right, float(rb[0]) + float(rb[2]))
             cur_x = float(round(realized_right + eff_gap))
             max_x = max(max_x, realized_right)
             max_y = max(max_y, cy_pos + ch_h)
-    return {
+    out: dict[str, Any] = {
         "direction": direction,
         "count": len(child_results),
         "results": child_results,
         "bbox": [round(float(args.get("x", 0)), 2), round(float(args.get("y", 0)), 2),
                  round(max_x - float(args.get("x", 0)) + pad, 2), round(max_y - float(args.get("y", 0)) + pad, 2)],
     }
+    if child_warnings:
+        out["warnings"] = sorted(set(child_warnings))
+    return out
 
 
 @tool
@@ -2530,18 +2690,13 @@ def add_gauge(canvas: str, cx: float, cy: float, radius: float = 90.0, value: fl
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_gauge_op(st, c, dict(
             cx=cx, cy=cy, radius=radius, value=value, min_value=min_value, max_value=max_value,
             start_angle=start_angle, end_angle=end_angle, style=style, unit=unit, label=label,
             redline=redline, ticks=ticks, minor_per_major=minor_per_major, color=color,
             redline_color=redline_color, bind_value=bind_value, id=id, group=group, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
@@ -2560,18 +2715,13 @@ def add_slot(canvas: str, x: float, y: float, width: float = 180.0, height: floa
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_slot_op(st, c, dict(
             x=x, y=y, width=width, height=height, icon=icon, label=label, sublabel=sublabel,
             keycap=keycap, badge=badge, rarity=rarity, selected=selected, cooldown=cooldown,
             bind_cooldown=bind_cooldown, layout=layout, states=states, click_toggle=click_toggle,
             id=id, group=group, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
@@ -2586,16 +2736,11 @@ def add_tabs(canvas: str, x: float, y: float, items: list[dict | str], width: fl
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_tabs_op(st, c, dict(
             x=x, y=y, items=items, width=width, height=height, active=active, gap=gap,
             variant=variant, id=id, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
@@ -2607,42 +2752,34 @@ def add_stat_card(canvas: str, x: float, y: float, label: str = "METRIC", value:
     """Build a telemetry KPI stat card or an auto-sized hug badge pill (compact=true) in ONE call."""
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_stat_card_op(st, c, dict(
             x=x, y=y, label=label, value=value, subvalue=subvalue, icon=icon, accent=accent,
             badge=badge, width=width, height=height, compact=compact, id=id, group=group, layer=layer,
         ))
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
 @tool
-def add_grid(canvas: str, x: float = 0, y: float = 0, width: float = 400, height: float | None = None,
+def add_grid(canvas: str, x: float = 0, y: float = 0, width: float | None = None, height: float | None = None,
              cols: int = 2, gap: float = 16, row_gap: float | None = None, col_gap: float | None = None,
              padding: float = 0, equal_rows: bool = False, children: list[dict] | None = None,
              in_box: str | None = None, group: str | None = None, layer: str | None = None):
     """Arrange child UI ops in a 2D responsive grid (supporting col_span and widget label headroom) with zero pixel math!"""
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
+        frame_boxes = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
         args = dict(x=x, y=y, width=width, height=height, cols=cols, gap=gap, row_gap=row_gap,
                     col_gap=col_gap, padding=padding, equal_rows=equal_rows, children=children,
                     group=group, layer=layer)
         if in_box:
             from .components import apply_in_box, resolve_in_box
-            box = resolve_in_box(c, in_box, {})
-            args["width"] = "fill"
+            box = resolve_in_box(c, in_box, frame_boxes)
+            if args.get("width") is None:
+                args["width"] = "fill"
             apply_in_box("add_grid", args, box)
-        res = _add_grid_op(st, c, args, {})
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
+        res = _add_grid_op(st, c, args, frame_boxes)
     return {"canvas": c["id"], **res}
 
 
@@ -2659,21 +2796,19 @@ def add_split(canvas: str, x: float = 0, y: float = 0, width: float | None = Non
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
+        frame_boxes = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
         args = dict(x=x, y=y, width=width, height=height, direction=direction, sizes=sizes, gap=gap,
                     padding=padding, names=names, children=children, id=id, layer=layer)
         if in_box:
             from .components import apply_in_box, resolve_in_box
-            box = resolve_in_box(c, in_box, {})
-            args["width"] = "fill"
-            args["height"] = "fill"
+            box = resolve_in_box(c, in_box, frame_boxes)
+            if args.get("width") is None:
+                args["width"] = "fill"
+            if args.get("height") is None:
+                args["height"] = "fill"
             apply_in_box("add_split", args, box)
-        res = _add_split_op(st, c, args, {})
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
+        res = _add_split_op(st, c, args, frame_boxes)
     return {"canvas": c["id"], **res}
 
 
@@ -2692,23 +2827,19 @@ def add_stack(canvas: str, x: float = 0, y: float = 0, direction: str = "column"
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
+        frame_boxes = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
         args = dict(x=x, y=y, direction=direction, gap=gap, padding=padding, width=width, height=height,
                     align=align, justify=justify, children=children, group=group, layer=layer)
         if in_box:
             from .components import apply_in_box, resolve_in_box
-            box = resolve_in_box(c, in_box, {})
+            box = resolve_in_box(c, in_box, frame_boxes)
             if args.get("width") is None:
                 args["width"] = "fill"
             if args.get("height") is None:
                 args["height"] = "fill"
             apply_in_box("add_stack", args, box)
-        res = _add_stack_op(st, c, args, {})
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
+        res = _add_stack_op(st, c, args, frame_boxes)
     return {"canvas": c["id"], **res}
 
 
@@ -2735,15 +2866,10 @@ def add_frame(canvas: str, x: float, y: float, width: float, height: float, pres
     """
     st = store()
     c = st.get(canvas)
-    st.checkpoint(c)
-    try:
+    with _atomic_canvas_op(st, c):
         res = _add_frame_elements(st, c, {"x": x, "y": y, "width": width, "height": height, "preset": preset,
                                           "ornament": ornament, "material": material, "accent": accent, "title": title,
                                           "group": group, "id_prefix": id_prefix, "layer": layer, "quality": quality})
-    except Exception:
-        st.drop_checkpoint(c)
-        raise
-    st.save_canvas(c)
     return {"canvas": c["id"], **res}
 
 
@@ -2762,7 +2888,8 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
         etype = _BATCH_ADD[op]
         if etype == "image" and op_args.get("path"):
             op_args["path"] = str(Path(op_args["path"]).expanduser())
-        el, warnings = st.add_element(c, etype, _prepare(etype, op_args), checkpoint=False)
+        prepared = _validate_widget_props(etype, _prepare(etype, op_args))
+        el, warnings = st.add_element(c, etype, prepared, checkpoint=False)
         return _summary(st, c, el, warnings)
     if op == "add_ticks":
         return _ticks(c, op_args)
@@ -2857,6 +2984,9 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
             return _summary(st, c, made[0][0], made[0][1])
         return {"ids": [e["id"] for e, _ in made]}
     if op == "add_instance":
+        fit_val = op_args.get("fit")
+        if fit_val is not None and fit_val not in ("stretch", "contain", "cover"):
+            raise ValueError("fit must be 'stretch', 'contain' or 'cover'")
         st.get(op_args["source"])
         op_args["source"] = slugify(op_args["source"])
         el, warnings = st.add_element(c, "instance", _prepare("instance", op_args), checkpoint=False)
@@ -2911,16 +3041,20 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
     operations = _maybe_json(operations)
     if not isinstance(operations, list) or not operations:
         raise ValueError("operations must be a non-empty list")
-    st.checkpoint(c)
     results = []
     frame_boxes: dict[str, list[float]] = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
     new_frames: dict[str, list[float]] = {}
     new_splits: dict[str, list[float]] = {}
     all_warnings: list[str] = []
-    try:
+    with _atomic_canvas_op(st, c):
         for index, raw in enumerate(operations):
-            op_args = dict(_maybe_json(raw))
+            parsed_raw = _maybe_json(raw)
+            if not isinstance(parsed_raw, dict):
+                raise ValueError(f"operation {index}: must be an object with an 'op' key")
+            op_args = dict(parsed_raw)
             op = op_args.pop("op", None)
+            if not op or not isinstance(op, str):
+                raise ValueError(f"operation {index}: missing 'op' key")
             op_args.pop("canvas", None)
             try:
                 res = _exec_batch_op(st, c, op, op_args, frame_boxes)
@@ -2939,11 +3073,6 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
                 raise ValueError(f"operation {index} ({op}): missing argument {exc}") from exc
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"operation {index} ({op}): {exc}") from exc
-    except Exception:
-        st.drop_checkpoint(c)
-        st.save_canvas(c)
-        raise
-    st.save_canvas(c)
     use_compact = bool(compact) if compact is not None else (len(operations) > 15)
     if use_compact:
         slim = []
@@ -3034,7 +3163,7 @@ def canvas_version(canvas: str, action: str = "list", name: str | None = None, n
         changed = {i: sorted(k for k in set(old[i]) | set(new[i]) if old[i].get(k) != new[i].get(k))
                    for i in old.keys() & new.keys() if old[i] != new[i]}
         canvas_keys = sorted(k for k in set(old_c) | set(c)
-                             if k not in ("elements",) and old_c.get(k) != c.get(k))
+                             if k not in ("elements", "counters", "_boxes") and old_c.get(k) != c.get(k))
         summary = {"version": key, "added": sorted(new.keys() - old.keys()),
                    "removed": sorted(old.keys() - new.keys()),
                    "changed": changed, "canvas_changed": canvas_keys}
@@ -3065,7 +3194,8 @@ def canvas_version(canvas: str, action: str = "list", name: str | None = None, n
         heat[..., 2] = np.where(changed_mask, 140.0 * (0.35 + 0.65 * intensity), heat[..., 2])
         img_heat = PILImage.fromarray(np.clip(heat, 0, 255).astype(np.uint8), "RGB")
         gap, hdr = 12, 26
-        strip = PILImage.new("RGB", (w * 3 + gap * 4, h + hdr + gap * 2), (18, 20, 28))
+        tile_w = max(w, 160)
+        strip = PILImage.new("RGB", (tile_w * 3 + gap * 4, h + hdr + gap * 2), (18, 20, 28))
         draw = ImageDraw.Draw(strip)
         font = _label_font(13)
         for idx_p, (title_p, pic_p) in enumerate((
@@ -3073,9 +3203,9 @@ def canvas_version(canvas: str, action: str = "list", name: str | None = None, n
             ("AFTER (current)", bg_new.convert("RGB")),
             (f"DIFF ({changed_pct:g}% changed)", img_heat),
         )):
-            px = gap + idx_p * (w + gap)
+            px = gap + idx_p * (tile_w + gap)
             draw.text((px, 6), title_p, fill=(226, 232, 240), font=font)
-            strip.paste(pic_p, (px, hdr + gap))
+            strip.paste(pic_p, (px + (tile_w - w) // 2, hdr + gap))
         summary.update(changed_pct=changed_pct, mean_abs_error=mae, max_delta=max_delta,
                        size=[w, h])
         if out_path:
@@ -3171,19 +3301,13 @@ def set_keyframes(canvas: str, animation: str, target: str, property: str, keyfr
     if stagger and str(target).startswith("group:"):
         st = store()
         members = st.select(c, None, str(target)[6:])
-        st.checkpoint(c)
         results = []
-        try:
+        with _atomic_canvas_op(st, c):
             st.delete_tracks(c, st.get_animation(c, animation)[1], target, property)
             for i, el in enumerate(members):
                 results.append(_set_keyframes(c, dict(animation=animation, target=el["id"], property=property,
                                                       keyframes=keyframes, pivot=pivot, path=path,
                                                       offset=float(offset) + i * float(stagger)), checkpoint=False))
-        except Exception:
-            st.drop_checkpoint(c)
-            st.save_canvas(c)
-            raise
-        st.save_canvas(c)
         return {"animation": results[0]["animation"], "property": property, "staggered": [r["target"] for r in results],
                 "stagger": float(stagger)}
     return _set_keyframes(c, dict(animation=animation, target=target, property=property,
@@ -3233,15 +3357,32 @@ def _static_plan(c: dict, anim: dict, scale: float, include_background: bool, on
     st = store()
     moving: set[str] = set()
     for tr in anim.get("tracks", []):
+        prop = str(tr.get("property", ""))
+        if prop.startswith(("style.backdrop_blur", "style.glass", "style.blend")):
+            return None
         for el in anim_mod.track_targets(c, tr["target"]):
             moving.add(el["id"])
-    elements = [e for e in c["elements"] if e.get("visible", True) and (only is None or e["id"] in only)]
+    # Include elements initially hidden if they are targeted by an animation (e.g. animating visible False -> True)
+    elements = [
+        e for e in c["elements"]
+        if (e.get("visible", True) or e["id"] in moving) and (only is None or e["id"] in only)
+    ]
+    # Fixed-point transitive propagation for clip targets
+    changed = True
+    while changed:
+        changed = False
+        for e in elements:
+            if e.get("clip") and e["clip"] in moving and e["id"] not in moving:
+                moving.add(e["id"])
+                changed = True
     for e in elements:
         es = resolve_style(e.get("style"), st.theme)
-        if es.get("backdrop_blur") or es.get("glass") or str(es.get("blend", "normal")).lower() == "erase":
+        blend = str(es.get("blend", "normal")).lower()
+        if es.get("backdrop_blur") or es.get("glass") or blend == "erase":
             return None
-        if e.get("clip") and e["clip"] in moving:
-            moving.add(e["id"])
+        # Static elements with non-normal blend modes cannot be pre-baked onto transparent and alpha-composited
+        if e["id"] not in moving and blend != "normal":
+            return None
     if not any(e["id"] not in moving for e in elements):
         return None
     base_r = st.renderer(c, scale)
@@ -3341,13 +3482,19 @@ def preview_animation(canvas: str, animation: str, frames: int = 8, columns: int
     c = st.get(canvas)
     key, anim = st.get_animation(c, animation)
     duration = anim["duration"]
+    times = _maybe_json(times)
+    region = _maybe_json(region)
     if times:
+        if not isinstance(times, list):
+            raise ValueError("times must be a list of timestamps in seconds")
         moments = [max(0.0, min(duration, float(t))) for t in times][:24]
     else:
         frames = max(2, min(24, int(frames)))
         last = duration * (frames - 1) / frames if anim.get("loop") else duration
         moments = [last * i / (frames - 1) for i in range(frames)]
     if region:
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("region must be [x, y, width, height]")
         rx, ry, rw, rh = (float(v) for v in region)
         if rw <= 0 or rh <= 0:
             raise ValueError("region width and height must be > 0")
@@ -3507,9 +3654,12 @@ def export_animation(canvas: str, animation: str, format: str = "spritesheet", p
 
     if not 0.1 <= float(scale) <= 8:
         raise ValueError("scale must be between 0.1 and 8")
+    if fps is not None and not (1.0 <= float(fps) <= 120.0):
+        raise ValueError("fps must be between 1 and 120")
     times = anim_mod.frame_times(anim, fps)
-    rate = float(fps or anim.get("fps", 30))
-    only = {e["id"] for e in st.select(c, ids, group)} if (ids or group) else None
+    rate = float(fps if fps is not None else anim.get("fps", 30))
+    parsed_ids = _maybe_json(ids)
+    only = {e["id"] for e in st.select(c, parsed_ids, group)} if (parsed_ids or group) else None
     own_bg = c.get("background") if fmt in ("gif", "apng", "webp", "mp4", "webm") and not background else None
     report_progress(0.05, 1.0, f"Rendering {len(times)} frames for {base_name}")
     images, warnings = _poses(c, anim, times, float(scale), include_background=bool(own_bg), only=only,
@@ -3644,7 +3794,13 @@ def set_theme(colors: dict | None = None, styles: dict | None = None, replace: b
         tok = _maybe_json(tokens)
         if isinstance(tok, str) and (tok.strip().lower().endswith(".css") or ("--" in tok and ":" in tok and not tok.strip().startswith("{") and not tok.strip().lower().endswith(".md"))):
             from .tokens import read_css_tokens
-            css_text = Path(tok).expanduser().read_text(encoding="utf-8") if tok.strip().lower().endswith(".css") else tok
+            if tok.strip().lower().endswith(".css"):
+                css_p = Path(tok).expanduser()
+                if not css_p.is_file():
+                    raise ValueError(f"CSS token file not found: {css_p}")
+                css_text = css_p.read_text(encoding="utf-8")
+            else:
+                css_text = tok
             got_colors, got_numbers, got_modes = read_css_tokens(css_text)
             if got_modes:
                 modes = {**got_modes, **(_maybe_json(modes) or {})}
@@ -3752,13 +3908,20 @@ def preview(canvas: str, background: str = "checker", max_size: int = 1024, show
     st = store()
     c = st.get(canvas)
     pose_warnings: list[str] = []
-    if data:
-        from . import binding
-        c = binding.apply_bindings(c, _maybe_json(data))
+    parsed_data = _maybe_json(data)
+    if parsed_data is not None:
+        if not isinstance(parsed_data, dict):
+            raise ValueError("data must be a JSON object of variable overrides")
+        if parsed_data:
+            from . import binding
+            c = binding.apply_bindings(c, parsed_data)
     if animation:
         _, anim = st.get_animation(c, animation)
         c, pose_warnings = anim_mod.apply_animation(c, anim, float(time), st.theme.get("colors", {}))
+    region = _maybe_json(region)
     if region:
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("region must be [x, y, width, height]")
         rx, ry, rw, rh = (float(v) for v in region)
         if rw <= 0 or rh <= 0:
             raise ValueError("region width and height must be > 0")
@@ -3775,6 +3938,7 @@ def preview(canvas: str, background: str = "checker", max_size: int = 1024, show
         c = dict(c, background=c["preview_background"])
     r = st.renderer(c, scale, state=state, language=language)
     solo = None
+    layers = _maybe_json(layers)
     if layers:
         solo = {"base" if str(n).strip().lower() == "base" else st.get_layer(c, n)["name"] for n in layers}
     img = r.render(only_layers=solo)
@@ -3844,7 +4008,8 @@ def contact_sheet(canvases: list[str] | None = None, columns: int = 4, cell: int
     Use it to check that a kit is consistent (same radii, stroke weights, colors, lighting) and to
     compare button states. save_path optionally writes the sheet as a PNG too."""
     st = store()
-    ids = canvases or list(st.canvases)
+    parsed_canvases = _maybe_json(canvases)
+    ids = [parsed_canvases] if isinstance(parsed_canvases, str) else (parsed_canvases or list(st.canvases))
     if not ids:
         raise ValueError("No canvases to show - create_canvas first, or pass canvas ids")
     items = [st.get(i) for i in ids]
@@ -3923,8 +4088,6 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
     from .colors import parse_color as _pc
     st = store()
     c = st.get(canvas)
-    colors = st.theme.get("colors", {})
-    under = _pc(backdrop_color, colors)[:3]
     issues: list[dict] = []
 
     def add(kind: str, msg: str, ids: list[str] | None = None, severity: str = "warn") -> None:
@@ -3935,6 +4098,8 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
 
     r = st.renderer(c, state=state, language=language)
     c = r.canvas
+    colors = r.colors
+    under = _pc(backdrop_color, colors)[:3]
     try:
         full = r.render(include_background=False)
     except ValueError as exc:
@@ -3951,7 +4116,10 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         for el in c["elements"]:
             if not el.get("visible", True):
                 continue
-            x0, y0, x1, y1 = r.element_box(el)
+            try:
+                x0, y0, x1, y1 = r.element_box(el)
+            except ValueError:
+                continue
             if x0 < 1 or y0 < 1 or x1 > c["width"] - 1 or y1 > c["height"] - 1:
                 touch.append(el["id"])
         add("edge", f"paint reaches the canvas edge ({', '.join(cut)}): a shadow, glow or outline is probably "
@@ -3959,11 +4127,14 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
                     "with some padding (unless the asset is meant to be full-bleed).", touch or None)
 
     names = {l["name"] for l in c.get("layers", [])}
+    hidden_layers = {l["name"] for l in c.get("layers", []) if not l.get("visible", True)}
     texts = []
     for el in c["elements"]:
         eid = el["id"]
         if not el.get("visible", True):
             add("hidden", "element is hidden (visible: false)", [eid], "info")
+            continue
+        if el.get("layer") in hidden_layers:
             continue
         try:
             x0, y0, x1, y1 = r.element_box(el)
@@ -3972,12 +4143,20 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
             continue
         if x1 <= 0 or y1 <= 0 or x0 >= c["width"] or y0 >= c["height"]:
             add("offcanvas", "element is entirely outside the canvas", [eid])
-        style = el.get("style")
-        if isinstance(style, dict) and float(style.get("opacity", 1) or 0) <= 0.01 and "opacity" in style:
-            add("transparent", "element has opacity 0", [eid], "info")
+        el_num = r._nums(el)
+        style = r._nums(el.get("style")) if isinstance(el.get("style"), dict) else el.get("style")
+        if isinstance(style, dict) and "opacity" in style and style.get("opacity") is not None:
+            try:
+                if float(style.get("opacity")) <= 0.01:
+                    add("transparent", "element has opacity 0", [eid], "info")
+            except (TypeError, ValueError):
+                pass
         if el["type"] == "rect" and not el.get("rotation") and not el.get("_decor"):
-            vals = [float(el.get(k, 0)) for k in ("x", "y", "width", "height")]
-            if any(abs(v - round(v)) > 1e-6 for v in vals):
+            try:
+                vals = [float(el_num.get(k, 0)) for k in ("x", "y", "width", "height")]
+            except (TypeError, ValueError):
+                vals = []
+            if vals and any(abs(v - round(v)) > 1e-6 for v in vals):
                 add("subpixel", "rectangle is not on whole pixels, so its edges render soft "
                                 f"({', '.join(f'{v:g}' for v in vals)})", [eid], "info")
         if el["type"] == "instance":
@@ -3991,6 +4170,8 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
             add("layer", f"element points at a missing layer '{el['layer']}' (drawn on base)", [eid])
 
     cs = min(1.0, 900.0 / max(c["width"], c["height"]))
+    # Strip bindings from already-evaluated r.canvas so re-rendering does not overwrite state overrides
+    c_eval = {k: v for k, v in c.items() if k != "bindings"}
     with_all = None
     boxes = {}
     for e in c["elements"]:
@@ -4009,13 +4190,13 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
     layer_members: dict[str, set[str]] = {}
     for lay_def in c.get("layers", []):
         lname = lay_def.get("name")
-        if not lname:
+        if not lname or not lay_def.get("visible", True):
             continue
         lst = resolve_style(lay_def.get("style"), st.theme) if lay_def.get("style") else {}
         if lst.get("perspective"):
             layer_persp[lname] = lst["perspective"]
     for e in c["elements"]:
-        if e.get("visible", True) and e.get("layer"):
+        if e.get("visible", True) and e.get("layer") and e.get("layer") not in hidden_layers:
             layer_members.setdefault(e["layer"], set()).add(e["id"])
 
     layer_crop_boxes: dict[str, tuple[float, float, float, float]] = {}
@@ -4036,13 +4217,16 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
     checked_widgets = 0
     for el in texts:
         eid = el["id"]
-        tst = resolve_style(el.get("style"), st.theme)
-        size = el.get("size") or tst.get("size") or 24
+        if eid not in boxes:
+            continue
+        el_num = r._nums(el)
+        tst = r._nums(resolve_style(el.get("style"), st.theme))
+        size = el_num.get("size") or tst.get("size") or 24
         if float(size) < min_text_size:
             add("text_size", f"text size {float(size):g}px is below {min_text_size:g}px; hard to read in game", [eid])
         try:
             if with_all is None:
-                with_all = np.asarray(st.renderer(c, cs, language=language).render(), dtype=np.float64)
+                with_all = np.asarray(st.renderer(c_eval, cs, language=language).render(), dtype=np.float64)
             bx = r.element_box(el)
             lname = el.get("layer")
             l_persp = layer_persp.get(lname) if lname else None
@@ -4062,7 +4246,7 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
                          min(float(c["width"]), bx[2] + pad_e), min(float(c["height"]), bx[3] + pad_e))
                 pbx = project_box_perspective(bx, ecrop, e_persp)
                 bx = (pbx[0] - 8.0, pbx[1] - 8.0, pbx[2] + 8.0, pbx[3] + 8.0)
-            hidden = dict(c, elements=[e for e in c["elements"] if e is not el])
+            hidden = dict(c_eval, elements=[e for e in c["elements"] if e is not el])
             without = np.asarray(st.renderer(hidden, cs, language=language).render(only=only_ids),
                                  dtype=np.float64)
         except ValueError:
@@ -4075,6 +4259,35 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         a_box, b_box = with_all[y0:y1, x0:x1], without[y0:y1, x0:x1]
         diff = np.abs(a_box - b_box).sum(axis=-1)
         if diff.max() < 3:
+            # Distinguish empty/transparent/occluded text from same-color-as-background (1.0:1 invisible text!)
+            try:
+                solo_img = np.asarray(
+                    st.renderer(c_eval, cs, language=language).render(include_background=False, only={eid}),
+                    dtype=np.float64,
+                )
+            except ValueError:
+                continue
+            s_box = solo_img[y0:y1, x0:x1]
+            if s_box.size == 0 or s_box[..., 3].max() < 16:
+                continue
+            lit = s_box[..., 3] > s_box[..., 3].max() * 0.25
+            core = s_box[..., 3] >= np.quantile(s_box[..., 3][lit], 0.6) if lit.sum() > 8 else s_box[..., 3] >= s_box[..., 3].max() * 0.7
+            fg_solo = [float(v) for v in s_box[core].mean(axis=0)]
+            from .effects import dilate
+            near = dilate(lit.astype(np.uint8) * 255, max(2.0, float(size) * cs * 0.35)) > 0
+            around = near & ~lit
+            pool = b_box[around] if around.sum() > 8 else b_box.reshape(-1, 4)
+            bg = [float(v) for v in pool.mean(axis=0)]
+            bg_rgb = _over(bg, under)
+            fg_rgb = _over(fg_solo, bg_rgb)
+            ratio = _contrast(fg_rgb, bg_rgb)
+            wcag_ratios.append(ratio)
+            if ratio < min_contrast:
+                c_white = _contrast((255.0, 255.0, 255.0), bg_rgb)
+                c_dark = _contrast((15.0, 23.0, 42.0), bg_rgb)
+                sug = "#ffffff" if c_white >= c_dark else "#0f172a"
+                add("contrast", f"text contrast {ratio:.2f}:1 is below {min_contrast:g}:1 (text ~{_hex(fg_rgb)} on "
+                                f"~{_hex(bg)}). Try {sug} ({max(c_white, c_dark):.1f}:1) or add a dark outline / shadow.", [eid])
             continue
         lit = diff > diff.max() * 0.25
         core = diff >= np.quantile(diff[lit], 0.6) if lit.sum() > 8 else diff >= diff.max() * 0.7
@@ -4096,7 +4309,7 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
 
     from .widgets import widget_colors_summary
     for el in c["elements"]:
-        if not el.get("visible", True) or el["type"] not in ("input", "dropdown"):
+        if not el.get("visible", True) or el.get("layer") in hidden_layers or el["type"] not in ("input", "dropdown"):
             continue
         try:
             wc = widget_colors_summary(el, colors)
@@ -4127,12 +4340,13 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         if el.get("container"):
             holder = next((e for e in c["elements"] if e["id"] == el["container"]), None)
         else:
-            ax, ay = float(el.get("x", 0)), float(el.get("y", 0))
+            el_num = r._nums(el)
+            ax, ay = float(el_num.get("x", 0)), float(el_num.get("y", 0))
             best = None
             for other in c["elements"]:
                 if other is el or other["type"] in ("text", "line", "arc", "ticks") or order[other["id"]] > order[el["id"]]:
                     continue
-                if not other.get("visible", True):
+                if not other.get("visible", True) or other.get("layer") in hidden_layers:
                     continue
                 try:
                     ob = r.element_box(other)
@@ -4145,7 +4359,10 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
             holder = best[1] if best else None
         if holder is None:
             continue
-        hb = r.element_box(holder)
+        try:
+            hb = r.element_box(holder)
+        except ValueError:
+            continue
         over = max(hb[0] - tb[0], tb[2] - hb[2], hb[1] - tb[1], tb[3] - hb[3])
         if over > 0.5:
             where = f" in language '{language}'" if language else ""
@@ -4157,7 +4374,7 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         W, H = float(c["width"]), float(c["height"])
         offenders = []
         for el in c["elements"]:
-            if not el.get("visible", True):
+            if not el.get("visible", True) or el.get("layer") in hidden_layers:
                 continue
             try:
                 bx = r.element_box(el)
@@ -4172,7 +4389,9 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
                              "overscan) - keep text and buttons inside; backgrounds may bleed", offenders[:20])
 
     from .lint import design_lint
-    for kind, msg, ids in design_lint(r, c, st.theme):
+    lint_canvas = dict(c, elements=[r._nums(e) for e in c["elements"]])
+    lint_theme = dict(st.theme, styles=r._nums(st.theme.get("styles") or {}))
+    for kind, msg, ids in design_lint(r, lint_canvas, lint_theme):
         add(kind, msg, ids, "info")
 
     layers = c.get("layers", [])
@@ -4191,7 +4410,7 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         for b in (c.get("bindings") or [])
     }
     for name, anim in (c.get("animations") or {}).items():
-        _, warns = anim_mod.apply_animation(c, anim, 0, st.theme.get("colors", {}))
+        _, warns = anim_mod.apply_animation(c, anim, 0, colors)
         for w in warns:
             add("animation", f"animation '{name}': {w}")
         if not anim.get("tracks"):
@@ -4199,11 +4418,16 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
         for tr in anim.get("tracks") or []:
             t_id = tr.get("target")
             t_prop = "opacity" if tr.get("property") == "style.opacity" else tr.get("property")
-            if (t_id, t_prop) in bound_props:
-                add("binding_animation_conflict",
-                    f"'{t_id}.{t_prop}' has both set_binding and animation '{name}' keyframes: "
-                    "set_binding overrides keyframes at render time — remove one or animate a different property",
-                    [str(t_id)])
+            if isinstance(t_id, str) and t_id.startswith("group:"):
+                resolved_ids = [el["id"] for el in anim_mod.track_targets(c, t_id)]
+            else:
+                resolved_ids = [t_id]
+            for rid in resolved_ids:
+                if (rid, t_prop) in bound_props:
+                    add("binding_animation_conflict",
+                        f"'{rid}.{t_prop}' has both set_binding and animation '{name}' keyframes: "
+                        "set_binding overrides keyframes at render time — remove one or animate a different property",
+                        [str(rid)])
     order = {"error": 0, "warn": 1, "info": 2}
     issues.sort(key=lambda i: order[i["severity"]])
     res_out: dict[str, Any] = {
@@ -4229,7 +4453,8 @@ def _hex(rgba) -> str:
 
 @tool
 def qa_screen(canvas: str, test_data: dict | None = None, simulate: str = "deuteranopia",
-              check_pseudo_long: bool = True, min_contrast: float = 4.5, background: str = "checker"):
+              check_pseudo_long: bool = True, min_contrast: float = 4.5, background: str = "checker",
+              state: str | None = None, backdrop_color: str | None = None):
     """One-call comprehensive visual & automated QA pack for any UI screen!
 
     In ONE call runs:
@@ -4242,29 +4467,41 @@ def qa_screen(canvas: str, test_data: dict | None = None, simulate: str = "deute
     from .viewing import simulate as _sim
     st = store()
     c = st.get(canvas)
-    rev = review_canvas(canvas, min_contrast=min_contrast)
+    parsed_td = _maybe_json(test_data)
+    if parsed_td is not None and not isinstance(parsed_td, dict):
+        raise ValueError("test_data must be a JSON object of variable overrides")
+    eff_backdrop = backdrop_color
+    if eff_backdrop is None:
+        if c.get("background") is None and str(background or "").lower() == "light":
+            eff_backdrop = "#ffffff"
+        elif c.get("background") is None and isinstance(c.get("preview_background"), str) and background == "checker":
+            eff_backdrop = c["preview_background"]
+        else:
+            eff_backdrop = "#000000"
+    rev = review_canvas(canvas, min_contrast=min_contrast, backdrop_color=eff_backdrop, state=state)
     pseudo_issues: list[dict] = []
     if check_pseudo_long:
-        rev_pl = review_canvas(canvas, min_contrast=min_contrast, language="pseudo-long")
+        rev_pl = review_canvas(canvas, min_contrast=min_contrast, backdrop_color=eff_backdrop,
+                               language="pseudo-long", state=state)
         pseudo_issues = [i for i in rev_pl.get("issues", []) if i.get("check") == "overflow"]
 
-    tile_w = 560
-    scale = min(1.0, tile_w / max(1, c["width"]))
-    tw = max(120, int(round(c["width"] * scale)))
-    th = max(80, int(round(c["height"] * scale)))
+    tile_max = 560.0
+    scale = min(2.0, tile_max / max(1, c["width"], c["height"]))
+    tw = max(1, int(round(c["width"] * scale)))
+    th = max(1, int(round(c["height"] * scale)))
+    cell_w = max(tw, 160)
 
     def _tile(c_obj: dict, title: str, *, lang: str | None = None, sim_kind: str | None = None) -> tuple[str, PILImage.Image]:
         c_use = dict(c_obj, background=c_obj["preview_background"]) if (
             c_obj.get("background") is None and c_obj.get("preview_background") is not None and background == "checker"
         ) else c_obj
-        img = st.renderer(c_use, scale, language=lang).render()
+        img = st.renderer(c_use, scale, state=state, language=lang).render()
         view = PILImage.alpha_composite(_backdrop_any(background, img.size, c_use, scale, (0.0, 0.0)), img)
         if sim_kind:
             view = _sim(view, sim_kind)
         return title, view.convert("RGB")
 
     tiles: list[tuple[str, PILImage.Image]] = [_tile(c, "NORMAL")]
-    parsed_td = _maybe_json(test_data)
     if isinstance(parsed_td, dict) and parsed_td:
         tiles.append(_tile(_bnd.apply_bindings(c, parsed_td), "TEST DATA"))
     if simulate and str(simulate).lower() != "none":
@@ -4275,15 +4512,17 @@ def qa_screen(canvas: str, test_data: dict | None = None, simulate: str = "deute
     cols = 2 if len(tiles) > 1 else 1
     rows = (len(tiles) + cols - 1) // cols
     pad, hdr = 14, 24
-    sheet = PILImage.new("RGB", (cols * (tw + pad) + pad, rows * (th + hdr + pad) + pad), (10, 14, 22))
+    sheet = PILImage.new("RGB", (cols * (cell_w + pad) + pad, rows * (th + hdr + pad) + pad), (10, 14, 22))
     draw = ImageDraw.Draw(sheet)
     font = _label_font(13)
     for i, (label_t, tile_img) in enumerate(tiles):
         col_i, row_i = i % cols, i // cols
-        tx = pad + col_i * (tw + pad)
+        tx = pad + col_i * (cell_w + pad)
         ty = pad + row_i * (th + hdr + pad)
         draw.text((tx, ty + 4), label_t, fill=(226, 232, 240), font=font)
-        sheet.paste(tile_img.resize((tw, th), PILImage.Resampling.LANCZOS), (tx, ty + hdr))
+        if tile_img.size != (tw, th):
+            tile_img = tile_img.resize((tw, th), PILImage.Resampling.LANCZOS)
+        sheet.paste(tile_img, (tx + (cell_w - tw) // 2, ty + hdr))
 
     warns = [i for i in rev.get("issues", []) if i.get("severity") in ("warn", "error")]
     summary = {
@@ -4308,6 +4547,9 @@ def inspect_pixels(canvas: str, points: list[list[float]], scale: float = 1, inc
     pts = _maybe_json(points)
     if not isinstance(pts, list) or not pts or len(pts) > 64:
         raise ValueError("points must be a list of 1-64 [x, y] pairs")
+    for idx_p, pt in enumerate(pts):
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError(f"points[{idx_p}] must be a [x, y] pair")
     scale = max(0.25, min(8.0, float(scale)))
     img = st.renderer(c, scale).render(include_background=include_background)
     out = []
@@ -4409,9 +4651,10 @@ def _gradient_blocks(c: dict, centre: tuple[float, float]) -> tuple[bool, bool]:
 def _render_export(c: dict, scale: float, include_background: bool, ids: list[str] | None, group: str | None,
                    state: str | None = None, language: str | None = None):
     st = store()
+    parsed_ids = _maybe_json(ids)
     only = None
-    if ids or group:
-        only = {e["id"] for e in st.select(c, ids, group)}
+    if parsed_ids or group:
+        only = {e["id"] for e in st.select(c, parsed_ids, group)}
     r = st.renderer(c, scale, state=state, language=language)
     return r.render(include_background=include_background, only=only), r.warnings
 
@@ -4622,7 +4865,8 @@ def export_png(canvas: str, path: str | None = None, scales: list[float] | None 
         for size in _maybe_json(sizes):
             jobs.append((int(size) / max(c["width"], c["height"]), f"_{int(size)}"))
     else:
-        jobs = [(float(v), None) for v in (scales or [1])]
+        parsed_scales = _maybe_json(scales) or [1]
+        jobs = [(float(v), None) for v in parsed_scales]
     for scale, suffix in jobs:
         if not 0.01 <= scale <= 16:
             raise ValueError("scale must be between 0.01 and 16 (check sizes)")
@@ -4714,7 +4958,9 @@ def export_layers(canvas: str, out_dir: str | None = None, name: str | None = No
         raise ValueError("format must be png, webp, jpg or svg")
     folder = _out_dir(out_dir, "layers")
     base = slugify(name or c["id"], "layers")
-    scale_list = [float(v) for v in (scales or [1])]
+    scale_list = [float(v) for v in (_maybe_json(scales) or [1])]
+    layers = _maybe_json(layers)
+    groups = _maybe_json(groups)
     for scale in scale_list:
         if not 0.1 <= scale <= 8:
             raise ValueError("scale must be between 0.1 and 8")
@@ -4936,7 +5182,7 @@ def export_asset(canvas: str, engine: str = "generic", out_dir: str | None = Non
     files = []
     notes: list[str] = []
     warnings: list[str] = []
-    for scale in (scales or [1]):
+    for scale in (_maybe_json(scales) or [1]):
         scale = float(scale)
         if not 0.1 <= scale <= 8:
             raise ValueError("scale must be between 0.1 and 8")
@@ -4978,6 +5224,8 @@ def export_asset(canvas: str, engine: str = "generic", out_dir: str | None = Non
                     base = {k: float(nine[k]) for k in ("left", "top", "right", "bottom")}
                 except (KeyError, TypeError) as exc:
                     raise ValueError("nine_slice object needs left, top, right and bottom") from exc
+                if any(v < 0 for v in base.values()):
+                    raise ValueError("nine_slice borders must be >= 0")
                 borders = ex.scale_borders(base, scale)
                 borders.update(stretch_x=True, stretch_y=True)
                 if borders["left"] + borders["right"] >= img.width or borders["top"] + borders["bottom"] >= img.height:
@@ -5062,17 +5310,33 @@ def export_atlas(canvases: list[str], path: str | None = None, scale: float = 1,
     fmt = str(format or "json").lower()
     if fmt not in ("json", "texturepacker", "godot", "unity", "css"):
         raise ValueError("format must be 'json', 'texturepacker', 'godot', 'unity' or 'css'")
+    scale = float(scale)
+    if not 0.1 <= scale <= 8:
+        raise ValueError("scale must be between 0.1 and 8")
+    padding = int(padding)
+    if padding < 0:
+        raise ValueError("padding must be >= 0")
+    max_size = int(max_size)
+    if not 16 <= max_size <= 16384:
+        raise ValueError("max_size must be between 16 and 16384")
+    raw_canvases = [canvases] if isinstance(canvases, str) and not canvases.strip().startswith("[") else (_maybe_json(canvases) or [])
+    if not isinstance(raw_canvases, list) or not raw_canvases:
+        raise ValueError("canvases must list at least one canvas")
     images = []
+    seen_ids: set[str] = set()
     warnings: list[str] = []
-    for cid in canvases:
+    for cid in raw_canvases:
         c = st.get(cid)
+        if c["id"] in seen_ids:
+            continue
+        seen_ids.add(c["id"])
         st.require_glyphs(c, None)
-        img, warn = _render_export(c, float(scale), False, None, None)
+        img, warn = _render_export(c, scale, False, None, None)
         warnings += warn
         if trim:
             img, _ = ex.trim(img)
         images.append((c["id"], img))
-    atlas, frames = ex.pack_atlas(images, int(padding), int(max_size), power_of_two)
+    atlas, frames = ex.pack_atlas(images, padding, max_size, power_of_two)
     out = _out_path(path, "atlas.png")
     atlas.save(out)
     extras: list[str] = []
@@ -5258,7 +5522,9 @@ def _register_mcp_dx() -> None:
         def res_materials() -> str:
             """All 39 built-in Cook-Torrance PBR materials with finish, brightness & text_safe metadata plus custom theme materials."""
             from .materials import NAMES, material_catalog
-            custom = sorted((store().theme.get("materials") or {}).keys())
+            st = store()
+            st.sync_from_disk()
+            custom = sorted((st.theme.get("materials") or {}).keys())
             return json.dumps({
                 "builtin": NAMES,
                 "custom": custom,
@@ -5283,6 +5549,7 @@ def _register_mcp_dx() -> None:
         def res_workspace() -> str:
             """Live summary of canvases, theme tokens and workspace directory."""
             st = store()
+            st.sync_from_disk()
             return json.dumps({
                 "workspace": str(st.workspace),
                 "rev": st.rev,

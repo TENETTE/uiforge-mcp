@@ -295,9 +295,9 @@ Animasyonlar ve durumlar tek başına sadece görünüştür; ne zaman oynayacak
 
 - **id:** eleman, `"group:ad"` ya da `"canvas"` (load / key / end için).
 - **trigger:** `load`, `hover`, `leave`, `press`, `release`, `click`, `key:Escape` gibi tuşlar, `end:<animasyon>` (zincirleme).
-- **action:** `play` / `stop` (animasyon; bir kural oynatınca o animasyon kendiliğinden başlamaz), `set_state` / `clear_state` / `toggle_state` (`set_state` ile tanımlanmış görünüş: selected, open, muted...), `navigate` / `overlay` (başka canvas), `back`, `url`. `delay` saniye.
-- **Tipik buton:** hover → play `hover_in`; leave → play `hover_out`; press → set_state `pressed`; release → clear_state `pressed`; click → navigate `settings`, delay 0.15. Sekme / onay kutusu: click → toggle_state. Açılış: canvas load → play `intro`, `end:intro` → play `idle`.
-- Tarayıcıda dene: `export_web` klasöründeki index.html. Gerçek oyunda kuralları json'daki `interactions` listesinden motor koduyla kur.
+- **action:** `play` / `stop` (animasyon; bir kural oynatınca o animasyon kendiliğinden başlamaz), `set_state` / `clear_state` / `toggle_state` (`set_state` ile tanımlanmış görünüş: selected, open, muted...), `set_data` (`data={...}` ile canlı veri güncelleme), `reset_data` (varsayılan verilere sıfırlama), `navigate` / `overlay` (başka canvas), `back`, `url`. `delay` saniye.
+- **Tipik buton:** hover → play `hover_in`; leave → play `hover_out`; press → set_state `pressed`; release → clear_state `pressed`; click → navigate `settings`, delay 0.15; sıfırlama butonu → `reset_data`. Sekme / onay kutusu: click → toggle_state. Açılış: canvas load → play `intro`, `end:intro` → play `idle`.
+- Tarayıcıda dene: `export_web` klasöründeki index.html. Motor çıktılarında (`export_screen` / `export_project`) kurallar ve binding'ler otomatik controller betiğine (`*_controller.gd`, `*Controller.cs`, `*.client.luau`) derlenir; özel motorlarda `export_animation(format="json")` içindeki `interactions` listesini kullan.
 
 ## 9-slice kuralları (panel, buton, tooltip, bar)
 
@@ -325,14 +325,15 @@ Hazır dolgular yetmiyorsa formülü kendin yaz: `{"type":"shader","code":"...",
 | Hızlı AAA çerçeve / panel kurulumu | `add_frame(preset="auto" \| "rpg_gold" \| "royal_ornate" \| "fantasy_parchment" \| "scifi_hud" \| "cyber_tech" \| "glass_card" \| "medieval_iron" \| "luxury_minimal" \| "cartoon_thick")` (`inner_box` döner) |
 | Yerel etkileşimli bileşenler | `add_input`, `add_scroll`, `add_slider`, `add_toggle`, `add_dropdown` — Web/React, Unreal UMG, Unity, Godot, Roblox, WPF, Avalonia, WinUI, Qt QML ve ImGui'de yerel bileşen olur |
 | Ekran görüntüsünden düzenlenebilir canvas | `import_screenshot(path=...)` — OpenCV kontur/palet, satır/sütun grubu + `$ss_*` token + isteğe bağlı yerel OCR |
+| Çok ekranlı tam proje (router + ortak font/token) | `export_project([...], engine="godot" \| "unity" \| "unity-ugui" \| "unreal" \| "roblox" \| "web" \| "react" \| "wpf" \| "avalonia" \| "winui" \| "qt-qml" \| "imgui", single_file=..., scaffold=...)` |
 | Bütün bir ekran motor veya masaüstü sahnesi olarak | `export_screen(engine="unreal" \| "godot" \| "roblox" \| "unity" \| "unity-ugui" \| "wpf" \| "avalonia" \| "winui" \| "qt-qml" \| "imgui")`: yazılar ve widget'lar yerel bileşendir; Unreal UMG Python / C# ViewModel / GDScript / C++ kodu üretir |
 | Sprite atlası (Phaser/Pixi/Godot/Unity/CSS) | `export_atlas(format="texturepacker" | "godot" | "unity" | "css" | "json")` |
 | Motorda ayrı oynayacak parçalar (ibre, dolgu) | `export_layers` (her parça + pivot'lu `layout.json`) |
 | Mobil uygulama / web görseli | `export_png(preset="ios" | "android" | "web")`, ikon için `format="ico"` ya da `sizes` |
-| Figma / Penpot / Illustrator'da düzenleme, sınırsız büyütme | `export_svg` (`embedded_as_image` resim olanları söyler; büyük baskıda `image_scale: 4`) |
+| Figma / Penpot / Illustrator'da düzenleme, sınırsız büyütme | `export_svg` (`embedded_as_image` resim olanları söyler; büyük baskıda `image_scale: 4`, `image_format="auto"`) |
 | Baskı, müşteri sunumu, kit kitabı | `export_pdf([...])` (çok sayfa, yazı vektör) |
-| React / Next.js / Vite projesi (JSX veya TypeScript TSX) | `export_react([...], css="css" | "tailwind", typescript=true)`: `<Ad>.tsx`, `data` prop'u, `onNavigate`, `onSfx` ve gamepad odağı dahil |
-| Çalışan web sitesi / prototip | `export_web([...], layout="fit" | "responsive")`: linkler (`set_link`, `mode: "overlay"`), hover CSS, CSS animasyon, sayfa geçişi |
+| React / Next.js / Vite projesi (JSX veya TypeScript TSX) | `export_react([...], css="css" | "tailwind", typescript=true, scaffold=true)`: `<Ad>.tsx`, `data` prop'u, `onNavigate`, `onSfx`, gamepad odağı ve isteğe bağlı çalışır Tailwind v4 Vite starter |
+| Çalışan web sitesi / tek dosya prototip | `export_web([...], layout="fit" | "responsive", single_file=true, shared_state=true)`: linkler (`set_link`, `mode: "overlay"`), hover CSS, CSS animasyon, sayfa geçişi, ekranlar arası `sessionStorage` durumu |
 | Görsel düzenleyicide devam | `export_psd` |
 | Geliştiriciye ölçü ve token | `export_spec`, `export_theme` (css, dtcg, design.md...) |
 | Video / dotLottie / Animasyon | `export_animation(format="dotlottie" | "lottie" | "mp4" | "webm" | "spritesheet" | "json")` (`animation="all"` ile çoklu `.lottie`) |
