@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -185,6 +186,16 @@ def _launch_command(server_name: str, extra: str | None, repo_url: str | None, l
     return "uvx", ["uiforge-mcp"]
 
 
+def _quote_cli_arg(arg: str) -> str:
+    if not arg or any(ch in arg for ch in (' ', '\t', '"', "'", '[', ']', '@')):
+        return '"' + arg.replace('"', '\\"') + '"'
+    return arg
+
+
+def _toml_key(name: str) -> str:
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
+
+
 def client_config(client: str, scope: str = "user", gpu_arch: str = "auto",
                   server_name: str = "uiforge", repo_url: str | None = None,
                   local_python: bool = False, http_port: int = 8765) -> dict[str, Any]:
@@ -192,11 +203,16 @@ def client_config(client: str, scope: str = "user", gpu_arch: str = "auto",
     c = str(client).strip().lower()
     if c not in CLIENTS:
         raise ValueError(f"client must be one of {', '.join(CLIENTS)}")
+    sc = str(scope or "user").strip().lower()
+    if sc not in ("user", "project"):
+        raise ValueError("scope must be 'user' or 'project'")
+    scope = sc
     plan = install_gpu_plan(gpu_arch, repo_url=repo_url)
     extra = plan["extra"]
     cmd, args = _launch_command(server_name, extra, repo_url, local_python=local_python)
     home = Path.home()
     cwd = Path.cwd()
+    quoted_launch = " ".join(_quote_cli_arg(p) for p in [cmd, *args])
 
     if c == "opencode":
         cfg_path = (cwd / "opencode.json") if scope == "project" else (home / ".config" / "opencode" / "opencode.json")
@@ -212,21 +228,21 @@ def client_config(client: str, scope: str = "user", gpu_arch: str = "auto",
                 }
             },
         }
-        cli_cmd = f"opencode mcp add {server_name} -- {cmd} " + " ".join(args)
+        cli_cmd = f"opencode mcp add {_quote_cli_arg(server_name)} -- {quoted_launch}"
         return {"client": c, "path": str(cfg_path), "config": cfg, "cli_command": cli_cmd,
                 "notes": "OpenCode v2 uses mcp.servers.<name> with type='local'."}
 
     if c == "claude":
         cfg_path = (cwd / ".mcp.json") if scope == "project" else (home / ".claude.json")
         cfg = {"mcpServers": {server_name: {"command": cmd, "args": args, "env": {"UIFORGE_MCP_GPU": "auto"}}}}
-        cli_cmd = f"claude mcp add {server_name} -s {scope} -- {cmd} " + " ".join(args)
+        cli_cmd = f"claude mcp add {_quote_cli_arg(server_name)} -s {scope} -- {quoted_launch}"
         return {"client": c, "path": str(cfg_path), "config": cfg, "cli_command": cli_cmd,
                 "notes": "Copy skill/uiforge-mcp/ into ~/.claude/skills/ for full AI craft guidance."}
 
     if c == "codex":
         cfg_path = home / ".codex" / "config.toml"
         toml_snippet = (
-            f"[mcp_servers.{server_name}]\n"
+            f"[mcp_servers.{_toml_key(server_name)}]\n"
             f'command = {json.dumps(cmd)}\n'
             f"args = {json.dumps(args)}\n"
         )
@@ -301,15 +317,31 @@ def write_client_config(spec: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if spec.get("format") == "toml" and spec.get("toml"):
         existing_txt = path.read_text(encoding="utf-8") if path.is_file() else ""
-        header = spec["toml"].splitlines()[0].strip()
-        if header not in existing_txt:
+        snippet = spec["toml"].rstrip() + "\n"
+        header = snippet.splitlines()[0].strip()
+        lines = existing_txt.splitlines(keepends=True)
+        start_idx = next((i for i, ln in enumerate(lines) if ln.strip() == header), None)
+        if start_idx is not None:
+            end_idx = len(lines)
+            for j in range(start_idx + 1, len(lines)):
+                s = lines[j].strip()
+                if s.startswith("[") and not s.startswith("#"):
+                    end_idx = j
+                    break
+            before = "".join(lines[:start_idx]).rstrip()
+            after = "".join(lines[end_idx:]).lstrip("\r\n")
+            parts = [p for p in (before, snippet.rstrip(), after.rstrip()) if p]
+            path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        else:
             sep = "\n\n" if existing_txt.strip() else ""
-            path.write_text(existing_txt.rstrip() + sep + spec["toml"], encoding="utf-8")
+            path.write_text(existing_txt.rstrip() + sep + snippet, encoding="utf-8")
         return path
     existing: dict[str, Any] = {}
     if path.is_file():
         try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
         except (OSError, json.JSONDecodeError):
             existing = {}
 
@@ -332,6 +364,7 @@ class BearerAuthMiddleware:
 
     def __init__(self, app, token: str):
         self.app = app
+        self._token_bytes = token.encode("utf-8")
         self._expected = f"Bearer {token}".encode("utf-8")
 
     async def __call__(self, scope, receive, send):
@@ -343,7 +376,13 @@ class BearerAuthMiddleware:
             if k.lower() == b"authorization":
                 auth = v
                 break
-        if not hmac.compare_digest(auth, self._expected):
+        parts = auth.strip().split(None, 1)
+        authorized = (
+            len(parts) == 2
+            and parts[0].lower() == b"bearer"
+            and hmac.compare_digest(parts[1], self._token_bytes)
+        )
+        if not authorized:
             body = b'{"error":"unauthorized","detail":"Valid Authorization: Bearer <token> header required"}'
             await send({
                 "type": "http.response.start",
@@ -368,11 +407,20 @@ def build_http_app(host: str = "127.0.0.1", auth_token: str | None = None):
     return app
 
 
+def _apply_workspace_env(workspace: str | None) -> None:
+    if not workspace:
+        return
+    os.environ["UIFORGE_MCP_DIR"] = workspace
+    from . import server as srv
+    cur = getattr(srv, "_STORE", None)
+    if cur is not None and Path(cur.workspace).resolve() != Path(workspace).expanduser().resolve():
+        srv.set_store(None)
+
+
 def _run_human_ui(host: str = "127.0.0.1", port: int = 8766, open_browser: bool = True,
                   app_window: bool = False, workspace: str | None = None, block: bool = True) -> dict[str, Any]:
     """Start standalone Human Mode Studio UI (requires zero MCP SDK or AI IDE)."""
-    if workspace:
-        os.environ["UIFORGE_MCP_DIR"] = workspace
+    _apply_workspace_env(workspace)
     from . import server as srv
     from .studio_ui import StudioServer, launch_ui_window
 
@@ -393,26 +441,34 @@ def _run_human_ui(host: str = "127.0.0.1", port: int = 8766, open_browser: bool 
     return info
 
 
-def _run_mcp_server(transport: str, host: str, port: int, toolset: str | None, compact: bool,
-                    auth_token: str | None, sandbox_exports: bool, allow_arbitrary_paths: bool,
-                    insecure_no_auth: bool, parser: argparse.ArgumentParser) -> None:
+def _validate_mcp_startup(transport: str, host: str, auth_token: str | None,
+                          insecure_no_auth: bool, parser: argparse.ArgumentParser) -> tuple[str, str | None]:
     from . import server as srv
     if not srv.MCP_AVAILABLE:
         parser.error("MCP Mode requires the 'mcp' package (pip install 'mcp>=1.2'). For Human Mode run: uiforge ui")
-    srv.configure_server(toolset=toolset, compact=(True if compact else None))
     tr = "streamable-http" if transport == "http" else transport
-    if tr == "stdio":
-        if sandbox_exports:
-            srv.set_export_sandbox(True)
-        srv.mcp.run()
-    else:
-        token = auth_token or os.environ.get("UIFORGE_MCP_AUTH_TOKEN") or None
+    token = auth_token or os.environ.get("UIFORGE_MCP_AUTH_TOKEN") or None
+    if tr != "stdio":
         is_loopback = host in ("127.0.0.1", "localhost", "::1")
         if not is_loopback and not token and not insecure_no_auth:
             parser.error(
                 f"Refusing to bind non-loopback host '{host}' without --auth-token "
                 "(pass --auth-token <secret>, set UIFORGE_MCP_AUTH_TOKEN, or pass --insecure-no-auth)."
             )
+    return tr, token
+
+
+def _run_mcp_server(transport: str, host: str, port: int, toolset: str | None, compact: bool,
+                    auth_token: str | None, sandbox_exports: bool, allow_arbitrary_paths: bool,
+                    insecure_no_auth: bool, parser: argparse.ArgumentParser) -> None:
+    from . import server as srv
+    tr, token = _validate_mcp_startup(transport, host, auth_token, insecure_no_auth, parser)
+    srv.configure_server(toolset=toolset, compact=(True if compact else None))
+    if tr == "stdio":
+        if sandbox_exports:
+            srv.set_export_sandbox(True)
+        srv.mcp.run()
+    else:
         if not allow_arbitrary_paths:
             srv.set_export_sandbox(True)
         if tr == "streamable-http" and hasattr(srv.mcp, "streamable_http_app"):
@@ -496,8 +552,8 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
     p_srv = sub.add_parser("serve", help="Run UIForge in any mode (--mode mcp | ui | combined).")
     p_srv.add_argument("--mode", choices=("mcp", "ui", "combined"), default="mcp")
     _add_mcp_args(p_srv)
-    p_srv.add_argument("--ui-host", default="127.0.0.1")
-    p_srv.add_argument("--ui-port", type=int, default=8766)
+    p_srv.add_argument("--ui-host", default=None)
+    p_srv.add_argument("--ui-port", type=int, default=None)
     p_srv.add_argument("--app", action="store_true")
     p_srv.add_argument("--no-browser", action="store_true")
     p_srv.add_argument("--workspace", default=None)
@@ -518,8 +574,7 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
     p_set.add_argument("--write", action="store_true", help="Write/merge directly into the IDE config file.")
 
     ns = parser.parse_args(args_list)
-    if getattr(ns, "workspace", None):
-        os.environ["UIFORGE_MCP_DIR"] = ns.workspace
+    _apply_workspace_env(getattr(ns, "workspace", None))
 
     if ns.cmd == "ui":
         _run_human_ui(host=ns.host, port=ns.port, open_browser=not ns.no_browser,
@@ -530,10 +585,13 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
         _run_mcp_server(ns.transport, ns.host, ns.port, ns.toolset, ns.compact,
                         ns.auth_token, ns.sandbox_exports, ns.allow_arbitrary_paths, ns.insecure_no_auth, parser)
     elif ns.cmd == "combined" or (ns.cmd == "serve" and ns.mode == "combined"):
+        _validate_mcp_startup(ns.transport, ns.host, ns.auth_token, ns.insecure_no_auth, parser)
         from . import core, server as srv
         from .studio_ui import StudioServer, launch_ui_window
         core.set_mode("combined")
-        studio = StudioServer(srv.store, host=ns.ui_host, port=ns.ui_port, mode="combined")
+        ui_host = ns.ui_host if ns.ui_host is not None else "127.0.0.1"
+        ui_port = ns.ui_port if ns.ui_port is not None else 8766
+        studio = StudioServer(srv.store, host=ui_host, port=ui_port, mode="combined")
         info = studio.start()
         print(f"UIForge Combined Mode: Studio UI live at {info['url']} (shared workspace: {srv.store().workspace})",
               file=sys.stderr, flush=True)
@@ -546,7 +604,9 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
             studio.stop()
     elif ns.cmd == "serve":
         if ns.mode == "ui":
-            _run_human_ui(host=ns.ui_host, port=ns.ui_port, open_browser=not ns.no_browser,
+            ui_host = ns.ui_host if ns.ui_host is not None else ns.host
+            ui_port = ns.ui_port if ns.ui_port is not None else (ns.port if ns.port != 8765 else 8766)
+            _run_human_ui(host=ui_host, port=ui_port, open_browser=not ns.no_browser,
                           app_window=ns.app, workspace=ns.workspace, block=True)
         else:
             from . import core
@@ -581,8 +641,13 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
             results.append(spec)
         print(json.dumps(results if len(results) > 1 else results[0], indent=2, ensure_ascii=False))
     else:
+        if default_mode == "ui":
+            _run_human_ui()
+            return
         from . import core
-        from .server import configure_server, mcp
+        from .server import MCP_AVAILABLE, configure_server, mcp
+        if not MCP_AVAILABLE:
+            parser.error("MCP Mode requires the 'mcp' package (pip install 'mcp>=1.2'). For Human Mode run: uiforge ui")
         core.set_mode("mcp")
         configure_server()
         mcp.run()

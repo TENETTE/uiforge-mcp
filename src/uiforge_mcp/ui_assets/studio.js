@@ -27,7 +27,65 @@
     modalOpener: null,
     cmdkItems: [],
     cmdkIdx: 0,
+    sseTimer: null,
   };
+
+  function esc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeCssColor(v) {
+    const s = String(v == null ? "" : v).trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(s)) return s;
+    if (/^(?:rgb|rgba|hsl|hsla|oklch|oklab)\([0-9.,%\s/+-]+\)$/i.test(s)) return s;
+    if (/^[a-z]{3,24}$/i.test(s)) return s;
+    return "transparent";
+  }
+
+  function numRange(v) {
+    if (v >= 0 && v <= 1 && !Number.isInteger(v)) return { min: 0, max: 1, step: 0.01 };
+    const step = Number.isInteger(v) ? 1 : 0.1;
+    if (v < 0) return { min: Math.min(-100, Math.floor(v * 2)), max: Math.max(100, Math.ceil(Math.abs(v) * 2)), step };
+    return { min: 0, max: Math.max(100, Math.ceil(v * 2)), step };
+  }
+
+  function stopPlayback() {
+    if (state.playTimer) {
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+    }
+  }
+
+  function resetCanvasSession() {
+    stopPlayback();
+    state.previewState = "";
+    state.hiddenLayers.clear();
+    state.liveData = {};
+    state.animName = "";
+    state.animT = 0;
+    if ($("qa-sheet-img")) $("qa-sheet-img").hidden = true;
+  }
+
+  function splitMediaResult(res) {
+    if (!Array.isArray(res)) {
+      const hasImg = res && typeof res === "object" && res.image_data_uri;
+      return { img: hasImg ? res : null, meta: hasImg ? null : res };
+    }
+    const img = res.find((x) => x && typeof x === "object" && x.image_data_uri) || null;
+    const rawMeta = res.find((x) => typeof x === "string" || (x && typeof x === "object" && !x.image_data_uri));
+    let meta = null;
+    if (typeof rawMeta === "string") {
+      try { meta = JSON.parse(rawMeta); } catch (_) { meta = { text: rawMeta }; }
+    } else if (rawMeta && typeof rawMeta === "object") {
+      meta = rawMeta;
+    }
+    return { img, meta };
+  }
 
   function announce(msg) {
     const live = $("sr-live");
@@ -185,28 +243,28 @@
     const cSel = $("canvas-sel");
     const prev = pickCanvas || state.canvasId || b.active || (b.canvases[0] && b.canvases[0].id) || "";
     cSel.innerHTML = b.canvases.length
-      ? b.canvases.map((c) => `<option value="${c.id}">${c.id} (${c.width}×${c.height})</option>`).join("")
+      ? b.canvases.map((c) => `<option value="${esc(c.id)}">${esc(c.id)} (${Number(c.width) || 0}×${Number(c.height) || 0})</option>`).join("")
       : '<option value="">No canvas</option>';
-    if (prev && b.canvases.some((c) => c.id === prev)) {
-      cSel.value = prev;
-      state.canvasId = prev;
-    } else {
-      state.canvasId = b.canvases[0] ? b.canvases[0].id : null;
-    }
+    const nextCid = (prev && b.canvases.some((c) => c.id === prev))
+      ? prev
+      : (b.canvases[0] ? b.canvases[0].id : null);
+    if (nextCid) cSel.value = nextCid;
 
     const sSel = $("style-sel");
     if (!sSel.options.length) {
       sSel.innerHTML = Object.entries(b.style_presets)
-        .map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("");
+        .map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}</option>`).join("");
     }
     const qSel = $("quality-sel");
     if (!qSel.options.length) {
       qSel.innerHTML = Object.entries(b.quality_levels)
-        .map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("");
+        .map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}</option>`).join("");
     }
     const prof = (b.theme && b.theme.profile) || {};
     if (prof.style_preset) sSel.value = prof.style_preset;
     if (prof.quality) qSel.value = prof.quality;
+    const envStudio = b.theme && b.theme.environment && b.theme.environment.studio;
+    if (envStudio && $("hdri-sel")) $("hdri-sel").value = envStudio;
 
     const mSel = $("ins-mat");
     const catByName = Object.fromEntries(((b.materials && b.materials.catalog) || []).map((x) => [x.name, x]));
@@ -216,28 +274,32 @@
       allMats.map((m) => {
         const meta = catByName[m];
         const tag = meta ? ` (${meta.finish}${meta.text_safe ? " · text-safe" : ""})` : "";
-        return `<option value="${m}">${m}${tag}</option>`;
+        return `<option value="${esc(m)}">${esc(m)}${esc(tag)}</option>`;
       }).join("");
     if (curM) mSel.value = curM;
 
     const ideSel = $("ide-client-sel");
     if (!ideSel.options.length) {
-      ideSel.innerHTML = b.ide_clients.map((c) => `<option value="${c}">${c}</option>`).join("");
+      ideSel.innerHTML = b.ide_clients.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
     }
 
     renderFramesGrid(b.frame_presets);
-    renderIconsGrid(b.icons, "");
+    renderIconsGrid(b.icons, $("icon-search").value || "");
     const matGroups = (b.materials.custom && b.materials.custom.length)
       ? Object.assign({ "Custom Workspace PBR": b.materials.custom }, b.materials.groups)
       : b.materials.groups;
     renderMaterialsGallery(matGroups, $("mat-search").value || "");
-    renderOpsList(b.operations, "");
+    renderOpsList(b.operations, $("ops-search").value || "");
     renderThemeTokens(b.theme);
     renderActivity(b.activity);
 
-    if (state.canvasId) {
-      await loadCanvas(state.canvasId);
+    if (nextCid) {
+      await loadCanvas(nextCid);
     } else {
+      resetCanvasSession();
+      state.canvasId = null;
+      state.canvas = null;
+      clearSelection();
       $("empty-stage").hidden = false;
       $("canvas-frame").hidden = true;
       $("layers-list").innerHTML = "";
@@ -248,11 +310,19 @@
   }
 
   async function loadCanvas(cid) {
+    if (state.canvasId && state.canvasId !== cid) {
+      resetCanvasSession();
+    }
     state.canvasId = cid;
     const r = await fetch(`/api/canvas/${encodeURIComponent(cid)}`);
     if (!r.ok) return;
     const c = await r.json();
     state.canvas = c;
+    const nextData = Object.assign({}, c.data || {});
+    for (const k of Object.keys(nextData)) {
+      if (Object.prototype.hasOwnProperty.call(state.liveData, k)) nextData[k] = state.liveData[k];
+    }
+    state.liveData = nextData;
     $("empty-stage").hidden = true;
     $("canvas-frame").hidden = false;
     $("dim-readout").textContent = `${c.width} × ${c.height} px · ${c.elements.length} elements`;
@@ -261,8 +331,9 @@
     if (c.profile && c.profile.style_preset) $("style-sel").value = c.profile.style_preset;
 
     const stSel = $("state-sel");
+    if (state.previewState && !(c.states || []).includes(state.previewState)) state.previewState = "";
     stSel.innerHTML = '<option value="">State: default</option>' +
-      (c.states || []).map((st) => `<option value="${st}"${state.previewState === st ? " selected" : ""}>State: ${st}</option>`).join("");
+      (c.states || []).map((st) => `<option value="${esc(st)}"${state.previewState === st ? " selected" : ""}>State: ${esc(st)}</option>`).join("");
 
     renderLayers(c.layers || []);
     renderElementsList(c.elements || []);
@@ -308,7 +379,7 @@
         const isVisor = Math.abs(Number(p.visor_curve || 0)) > 1e-5;
         pTag = `<span class="layer-tag ${isVisor ? "visor" : "live3d"}" title="${isVisor ? "Curved visor warp (PNG on Web)" : "Live CSS 3D perspective on Web"}">${isVisor ? "3D Visor" : "3D CSS"}</span>`;
       }
-      return `<div class="list-item"><label class="row-inline" style="flex:1;cursor:pointer"><input type="checkbox" data-layer="${ly.name}" ${checked ? "checked" : ""} /><span>${ly.name}</span></label><div class="row-inline">${pTag}<button class="layer-del" type="button" data-del-layer="${ly.name}" title="Delete layer (keeps elements in base)" aria-label="Delete layer ${ly.name}">&times;</button></div></div>`;
+      return `<div class="list-item"><label class="row-inline" style="flex:1;cursor:pointer"><input type="checkbox" data-layer="${esc(ly.name)}" ${checked ? "checked" : ""} /><span>${esc(ly.name)}</span></label><div class="row-inline">${pTag}<button class="layer-del" type="button" data-del-layer="${esc(ly.name)}" title="Delete layer (keeps elements in base)" aria-label="Delete layer ${esc(ly.name)}">&times;</button></div></div>`;
     }).join("");
     box.querySelectorAll("input[data-layer]").forEach((cb) => {
       cb.onchange = () => {
@@ -337,7 +408,7 @@
     }
     box.innerHTML = list.slice().reverse().map((el) => {
       const on = state.selectedIds.has(el.id) ? " on" : "";
-      return `<button class="list-item${on}" type="button" data-eid="${el.id}"><span>${el.id}</span><span class="list-meta">${el.type}</span></button>`;
+      return `<button class="list-item${on}" type="button" data-eid="${esc(el.id)}"><span>${esc(el.id)}</span><span class="list-meta">${esc(el.type)}</span></button>`;
     }).join("");
     box.querySelectorAll("[data-eid]").forEach((row) => {
       row.onclick = (e) => selectElement(row.dataset.eid, e.shiftKey);
@@ -516,9 +587,12 @@
 
   async function applyMaterial(mat) {
     if (!state.canvasId) return toast("Create a canvas first", "err");
-    if (state.selectedId) {
-      await apiOp("update_element", { canvas: state.canvasId, id: state.selectedId, props: { style: { material: mat } } });
-      toast(`Applied '${mat}' PBR to ${state.selectedId}`, "ok");
+    const ids = Array.from(state.selectedIds);
+    if (ids.length) {
+      for (const eid of ids) {
+        await apiOp("update_element", { canvas: state.canvasId, id: eid, props: { style: { material: mat } } });
+      }
+      toast(`Applied '${mat}' PBR to ${ids.length > 1 ? `${ids.length} elements` : ids[0]}`, "ok");
       await loadCanvas(state.canvasId);
     } else {
       const c = state.canvas;
@@ -543,10 +617,10 @@
         const meta = catByName[m];
         if (state.matTextSafeOnly && meta && !meta.text_safe) return false;
         if (!q) return true;
-        return m.includes(q) || (meta && (`${meta.category} ${meta.finish} ${meta.best_for}`).toLowerCase().includes(q));
+        return m.toLowerCase().includes(q) || (meta && (`${meta.category} ${meta.finish} ${meta.best_for}`).toLowerCase().includes(q));
       });
       if (!kept.length) continue;
-      html += `<div class="mat-group-title">${gname}</div><div class="mat-grid">` +
+      html += `<div class="mat-group-title">${esc(gname)}</div><div class="mat-grid">` +
         kept.map((m) => {
           const meta = catByName[m];
           const safe = meta ? !!meta.text_safe : true;
@@ -554,7 +628,7 @@
             ? `${m} · ${meta.finish} (${meta.brightness}) · ${safe ? "text-safe" : "specular/accent"} — ${meta.best_for}`
             : `Apply ${m} PBR material`;
           const dot = meta ? `<i class="mat-safe-dot ${safe ? "safe" : "gloss"}" aria-hidden="true"></i>` : "";
-          return `<button class="mat-card" data-mat="${m}" title="${tip.replace(/"/g, "&quot;")}">${dot}<img src="/api/swatch/${encodeURIComponent(m)}" loading="lazy" alt="${m}"/><span>${m}</span></button>`;
+          return `<button class="mat-card" data-mat="${esc(m)}" title="${esc(tip)}">${dot}<img src="/api/swatch/${encodeURIComponent(m)}" loading="lazy" alt="${esc(m)}"/><span>${esc(m)}</span></button>`;
         }).join("") +
         "</div>";
     }
@@ -566,11 +640,11 @@
 
   function renderOpsList(ops, filter) {
     const q = (filter || "").trim().toLowerCase();
-    const list = q ? ops.filter((o) => o.name.includes(q) || o.category.includes(q) || o.summary.toLowerCase().includes(q)) : ops;
+    const list = q ? ops.filter((o) => o.name.toLowerCase().includes(q) || o.category.toLowerCase().includes(q) || o.summary.toLowerCase().includes(q)) : ops;
     $("ops-count").textContent = String(list.length);
     const box = $("ops-list");
     box.innerHTML = list.map((o) =>
-      `<button class="list-item" type="button" data-op="${o.name}" title="${o.summary.replace(/"/g, "&quot;")}"><span>${o.name}</span><span class="list-meta">${o.category}</span></button>`
+      `<button class="list-item" type="button" data-op="${esc(o.name)}" title="${esc(o.summary)}"><span>${esc(o.name)}</span><span class="list-meta">${esc(o.category)}</span></button>`
     ).join("");
     box.querySelectorAll("[data-op]").forEach((row) => {
       row.onclick = () => {
@@ -585,32 +659,34 @@
     const box = $("token-swatches");
     const entries = Object.entries(cols);
     box.innerHTML = entries.length
-      ? entries.map(([k, v]) => `<div class="tok-item"><span class="tok-sw" style="background:${v}"></span><div><div class="mono">$${k}</div><div class="list-meta">${v}</div></div></div>`).join("")
+      ? entries.map(([k, v]) => `<div class="tok-item"><span class="tok-sw" style="background:${safeCssColor(v)}"></span><div><div class="mono">$${esc(k)}</div><div class="list-meta">${esc(v)}</div></div></div>`).join("")
       : '<div class="empty-note">Pick a Style Preset or generate a palette above.</div>';
   }
 
   function renderBindingsAndAnim(c) {
     const bp = $("bindings-panel");
     const entries = Object.entries(c.data || {});
+    const confHtml = (c.conflicts || []).map((cf) => `<div class="audit-card conflict">⚠ ${esc(cf)}</div>`).join("");
     if (!entries.length) {
-      bp.innerHTML = '<div class="empty-note">No data variables yet. Add bound widgets or use set_binding.</div>';
+      bp.innerHTML = confHtml + '<div class="empty-note">No data variables yet. Add bound widgets or use set_binding.</div>';
     } else {
-      bp.innerHTML = entries.map(([k, v]) => {
+      bp.innerHTML = confHtml + entries.map(([k, v]) => {
         const cur = (k in state.liveData) ? state.liveData[k] : v;
         if (typeof v === "boolean") {
-          return `<label class="list-item"><span>${k}</span><input type="checkbox" data-dk="${k}" ${cur ? "checked" : ""} /></label>`;
+          return `<label class="list-item"><span>${esc(k)}</span><input type="checkbox" data-dk="${esc(k)}" ${cur ? "checked" : ""} /></label>`;
         }
         if (typeof v === "number") {
-          const mx = Math.max(100, Math.abs(v) * 2);
-          return `<div class="sub-box"><div class="kv-row"><span class="mono">${k}</span><strong class="mono" id="dv-${k}">${cur}</strong></div><input type="range" min="0" max="${mx}" step="1" value="${cur}" data-dk="${k}" style="width:100%;accent-color:var(--amber)"/></div>`;
+          const rg = numRange(v);
+          return `<div class="sub-box"><div class="kv-row"><span class="mono">${esc(k)}</span><strong class="mono" data-dv="1">${esc(cur)}</strong></div><input type="range" min="${rg.min}" max="${rg.max}" step="${rg.step}" value="${cur}" data-dk="${esc(k)}" style="width:100%;accent-color:var(--amber)"/></div>`;
         }
-        return `<label class="fld"><span>${k}</span><input type="text" class="inp" value="${String(cur).replace(/"/g, "&quot;")}" data-dk="${k}" /></label>`;
+        return `<label class="fld"><span>${esc(k)}</span><input type="text" class="inp" value="${esc(cur)}" data-dk="${esc(k)}" /></label>`;
       }).join("");
       bp.querySelectorAll("[data-dk]").forEach((inp) => {
         inp.oninput = () => {
           const k = inp.dataset.dk;
           state.liveData[k] = inp.type === "checkbox" ? inp.checked : (inp.type === "range" ? Number(inp.value) : inp.value);
-          const sp = $(`dv-${k}`);
+          const box = inp.closest(".sub-box");
+          const sp = box && box.querySelector("[data-dv]");
           if (sp) sp.textContent = String(state.liveData[k]);
           refreshStageImage();
         };
@@ -620,19 +696,22 @@
     const ap = $("anim-panel");
     const anims = c.animations || [];
     if (!anims.length) {
+      stopPlayback();
+      state.animName = "";
+      state.animT = 0;
       ap.innerHTML = '<div class="empty-note">No animations on this canvas yet.</div>';
     } else {
       const curA = anims.find((a) => a.name === state.animName) || anims[0];
-      ap.innerHTML = `<select id="an-sel" class="sel full"><option value="">(Static frame)</option>${anims.map((a) => `<option value="${a.name}"${a.name === state.animName ? " selected" : ""}>${a.name} (${a.duration}s)</option>`).join("")}</select>` +
-        `<div class="sub-box" style="margin-top:7px"><div class="kv-row"><span>Timeline</span><strong class="mono" id="at-v">${state.animT.toFixed(2)}s</strong></div><input id="an-t" type="range" min="0" max="${curA.duration}" step="0.05" value="${state.animT}" style="width:100%;accent-color:var(--amber)"/></div>` +
+      const dur = Number(curA.duration) > 0 ? Number(curA.duration) : 1;
+      ap.innerHTML = `<select id="an-sel" class="sel full"><option value="">(Static frame)</option>${anims.map((a) => `<option value="${esc(a.name)}"${a.name === state.animName ? " selected" : ""}>${esc(a.name)} (${a.duration}s)</option>`).join("")}</select>` +
+        `<div class="sub-box" style="margin-top:7px"><div class="kv-row"><span>Timeline</span><strong class="mono" id="at-v">${state.animT.toFixed(2)}s</strong></div><input id="an-t" type="range" min="0" max="${dur}" step="0.05" value="${state.animT}" style="width:100%;accent-color:var(--amber)"/></div>` +
         `<button class="btn full" id="an-play">${state.playTimer ? "Pause" : "Play Preview"}</button>`;
-      $("an-sel").onchange = (e) => { state.animName = e.target.value; state.animT = 0; renderBindingsAndAnim(c); refreshStageImage(); };
+      $("an-sel").onchange = (e) => { stopPlayback(); state.animName = e.target.value; state.animT = 0; renderBindingsAndAnim(c); refreshStageImage(); };
       $("an-t").oninput = (e) => { if (!state.animName) state.animName = anims[0].name; state.animT = Number(e.target.value); $("at-v").textContent = `${state.animT.toFixed(2)}s`; refreshStageImage(); };
       $("an-play").onclick = () => {
-        if (state.playTimer) { clearInterval(state.playTimer); state.playTimer = null; $("an-play").textContent = "Play Preview"; return; }
+        if (state.playTimer) { stopPlayback(); $("an-play").textContent = "Play Preview"; return; }
         if (!state.animName) state.animName = anims[0].name;
         $("an-play").textContent = "Pause";
-        const dur = curA.duration || 1;
         state.playTimer = setInterval(() => {
           state.animT = (state.animT + 0.1) % dur;
           if ($("an-t")) $("an-t").value = String(state.animT);
@@ -652,7 +731,7 @@
       return;
     }
     box.innerHTML = versions.map((v) =>
-      `<div class="list-item"><div><div class="mono">${v.name}</div><div class="list-meta">${v.saved}</div></div><button class="mini-btn" data-restore="${v.name}">Restore</button></div>`
+      `<div class="list-item"><div><div class="mono">${esc(v.name)}</div><div class="list-meta">${esc(v.saved)}</div></div><button class="mini-btn" data-restore="${esc(v.name)}">Restore</button></div>`
     ).join("");
     box.querySelectorAll("[data-restore]").forEach((btn) => {
       btn.onclick = async () => {
@@ -661,14 +740,15 @@
         await loadCanvas(state.canvasId);
       };
     });
-    dSel.innerHTML = versions.map((v) => `<option value="${v.name}">${v.name} (${v.saved})</option>`).join("");
+    dSel.innerHTML = versions.map((v) => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.saved)})</option>`).join("");
   }
 
   function renderActivity(items) {
     const box = $("activity-list");
-    box.innerHTML = (items || []).map((a) =>
-      `<div class="act-row"><span class="list-meta">${a.ts}</span><span class="act-src ${a.source}">${a.source}</span><span>${a.operation}</span><span class="list-meta">${a.duration_ms}ms</span>${a.status === "error" ? `<span class="act-err">${a.detail}</span>` : ""}</div>`
-    ).join("");
+    box.innerHTML = (items || []).map((a) => {
+      const srcCls = a.source === "mcp" ? "mcp" : "ui";
+      return `<div class="act-row"><span class="list-meta">${esc(a.ts)}</span><span class="act-src ${srcCls}">${esc(a.source)}</span><span>${esc(a.operation)}</span><span class="list-meta">${esc(a.duration_ms)}ms</span>${a.status === "error" ? `<span class="act-err">${esc(a.detail)}</span>` : ""}</div>`;
+    }).join("");
   }
 
   async function refreshActivity() {
@@ -843,7 +923,7 @@
       return;
     }
     box.innerHTML = state.cmdkItems.map((it, idx) =>
-      `<button class="cmdk-item${idx === 0 ? " active" : ""}" role="option" aria-selected="${idx === 0}" data-ci="${idx}"><span>${it.label}</span><span class="cmdk-cat">${it.cat}</span></button>`
+      `<button class="cmdk-item${idx === 0 ? " active" : ""}" role="option" aria-selected="${idx === 0}" data-ci="${idx}"><span>${esc(it.label)}</span><span class="cmdk-cat">${esc(it.cat)}</span></button>`
     ).join("");
     box.querySelectorAll("[data-ci]").forEach((btn) => {
       btn.onclick = () => executeCmdk(Number(btn.dataset.ci));
@@ -1031,6 +1111,7 @@
   $("btn-import-ss").onclick = $("btn-empty-ss").onclick = () => $("ss-file-input").click();
   $("ss-file-input").onchange = async (e) => {
     const file = e.target.files[0];
+    e.target.value = "";
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -1176,8 +1257,7 @@
     btn.textContent = "Generating…";
     try {
       const res = await apiOp("make_variations", { canvas: state.canvasId, count: 3 });
-      const meta = Array.isArray(res) ? (typeof res[0] === "string" ? JSON.parse(res[0]) : res[0]) : res;
-      const imgObj = Array.isArray(res) ? res.find((x) => x && x.image_data_uri) : null;
+      const { img: imgObj, meta } = splitMediaResult(res);
       if (imgObj && imgObj.image_data_uri) {
         $("var-img").src = imgObj.image_data_uri;
         $("var-img").hidden = false;
@@ -1185,9 +1265,9 @@
       const vars = (meta && (meta.variations || meta.created || [])) || [];
       const box = $("var-pickers");
       box.innerHTML = vars.map((v, idx) => {
-        const cid = typeof v === "string" ? v : (v.canvas || v.id);
+        const cid = typeof v === "string" ? v : (v.canvas || v.id || "");
         const label = typeof v === "string" ? `Direction ${idx + 1}: ${v}` : `${v.direction || v.name || cid}`;
-        return `<button class="chip" data-pick-var="${cid}">Open ${label}</button>`;
+        return `<button class="chip" data-pick-var="${esc(cid)}">Open ${esc(label)}</button>`;
       }).join("");
       box.querySelectorAll("[data-pick-var]").forEach((pb) => {
         pb.onclick = async () => {
@@ -1197,6 +1277,7 @@
         };
       });
       toast("Generated 3 visual variations", "ok");
+    } catch (_) {
     } finally {
       btn.disabled = false;
       btn.textContent = "Generate 3 Directions";
@@ -1493,28 +1574,51 @@
   $("btn-ins-apply").onclick = async () => {
     if (!state.canvasId || !state.selectedId) return;
     const raw = state.canvas.raw_elements[state.selectedId];
+    if (!raw) return;
     const props = {};
     const nx = Number($("ins-x").value), ny = Number($("ins-y").value);
     const nw = Number($("ins-w").value), nh = Number($("ins-h").value);
-    if (raw.type === "ellipse") { props.cx = nx; props.cy = ny; props.rx = nw / 2; props.ry = nh / 2; }
-    else if ("x" in raw || raw.type !== "path") { props.x = nx; props.y = ny; if (nw > 0 && "width" in raw) props.width = nw; if (nh > 0 && "height" in raw) props.height = nh; }
-    if ("radius" in raw || raw.type === "rect") props.radius = Number($("ins-rad").value) || 0;
+    if (raw.type === "ellipse") {
+      if (Number.isFinite(nx)) props.cx = nx;
+      if (Number.isFinite(ny)) props.cy = ny;
+      if (Number.isFinite(nw) && nw > 0) props.rx = nw / 2;
+      if (Number.isFinite(nh) && nh > 0) props.ry = nh / 2;
+    } else if (raw.type === "arc" || raw.type === "ticks") {
+      if (Number.isFinite(nx)) props.cx = nx;
+      if (Number.isFinite(ny)) props.cy = ny;
+    } else if ("x" in raw) {
+      if (Number.isFinite(nx)) props.x = nx;
+      if (Number.isFinite(ny)) props.y = ny;
+      if (Number.isFinite(nw) && nw > 0 && "width" in raw) props.width = nw;
+      if (Number.isFinite(nh) && nh > 0 && "height" in raw) props.height = nh;
+    }
+    if ("radius" in raw || raw.type === "rect") props.radius = Math.max(0, Number($("ins-rad").value) || 0);
     if (raw.type === "rect" && $("ins-corner")) props.corner = $("ins-corner").value;
     props.rotation = Number($("ins-rot").value) || 0;
     if (raw.type === "text") props.text = $("ins-text").value;
-    else if (["input", "slider", "toggle", "dropdown"].includes(raw.type) && $("ins-text").value) props.label = $("ins-text").value;
-    const style = Object.assign({}, (typeof raw.style === "object" && raw.style) ? raw.style : {});
-    if ($("ins-fill").value.trim()) style.fill = $("ins-fill").value.trim();
-    style.opacity = Math.max(0, Math.min(1, Number($("ins-op").value)));
+    else if (["input", "slider", "toggle", "dropdown"].includes(raw.type) && ($("ins-text").value !== "" || raw.label !== undefined)) {
+      props.label = $("ins-text").value;
+    }
+    const prevStyle = (typeof raw.style === "object" && raw.style) ? raw.style : {};
+    const style = Object.assign({}, prevStyle);
+    const fillTxt = $("ins-fill").value.trim();
+    if (fillTxt) style.fill = fillTxt;
+    const opRaw = $("ins-op").value.trim();
+    const opNum = opRaw === "" ? (prevStyle.opacity ?? 1) : Number(opRaw);
+    style.opacity = Number.isFinite(opNum) ? Math.max(0, Math.min(1, opNum)) : 1;
     const stCol = $("ins-stroke").value.trim();
     const stW = Number($("ins-sw").value);
-    if (stCol && stCol.toLowerCase() !== "none") style.stroke = { color: stCol, width: stW > 0 ? stW : 1.5 };
-    else if (stCol.toLowerCase() === "none") delete style.stroke;
-    if ($("ins-mat").value) style.material = $("ins-mat").value; else delete style.material;
+    if (stCol && stCol.toLowerCase() !== "none") {
+      style.stroke = { color: stCol, width: stW > 0 ? stW : 1.5 };
+    } else if (stCol.toLowerCase() === "none" || (stCol === "" && (prevStyle.stroke || raw.stroke))) {
+      style.stroke = null;
+    }
+    if ($("ins-mat").value) style.material = $("ins-mat").value;
+    else if (prevStyle.material !== undefined) style.material = null;
     if ($("pbr-forge").open) style.pbr = readPbrOverrides();
     const ry = Number($("ins-ry").value), rx = Number($("ins-rx").value), vc = Number($("ins-vc").value);
     if (ry || rx || vc) style.perspective = { rotate_y: ry, rotate_x: rx, visor_curve: vc };
-    else delete style.perspective;
+    else if (prevStyle.perspective !== undefined || raw.perspective !== undefined) style.perspective = null;
     props.style = style;
     await apiOp("update_element", { canvas: state.canvasId, id: state.selectedId, props });
     confirmButton($("btn-ins-apply"), "Applied ✓");
@@ -1596,9 +1700,11 @@
       html += `<div class="audit-card ${res.wcag.aa_pass ? "pass" : "warn"}"><strong>WCAG Contrast:</strong> min ${res.wcag.min_ratio}:1 (${res.wcag.aa_pass ? "AA PASS" : "BELOW AA"}) · ${res.wcag.checked_texts} texts, ${res.wcag.checked_widgets} widgets</div>`;
     }
     html += (res.issues || []).map((i) => {
-      const firstId = Array.isArray(i.ids) && i.ids.length ? i.ids[0] : "";
-      const clk = firstId ? ` clickable" data-audit-id="${firstId}" title="Click to select '${firstId}'` : "";
-      return `<div class="audit-card ${i.severity}${clk}"><strong>[${i.check}]</strong> ${i.message}</div>`;
+      const firstId = Array.isArray(i.ids) && i.ids.length ? String(i.ids[0]) : "";
+      const sev = ["pass", "warn", "error", "info"].includes(i.severity) ? i.severity : "warn";
+      const cls = `audit-card ${sev}${firstId ? " clickable" : ""}`;
+      const attrs = firstId ? ` data-audit-id="${esc(firstId)}" title="Click to select '${esc(firstId)}'"` : "";
+      return `<div class="${cls}"${attrs}><strong>[${esc(i.check)}]</strong> ${esc(i.message)}</div>`;
     }).join("");
     box.innerHTML = html || '<div class="audit-card pass">Zero issues found.</div>';
     box.querySelectorAll("[data-audit-id]").forEach((card) => {
@@ -1617,18 +1723,20 @@
     document.querySelector('.rtab[data-right="audit"]').click();
     toast("Running Full QA Sheet (WCAG + Colorblind + Pseudo-Long)…", "info");
     const res = await apiOp("qa_screen", { canvas: state.canvasId });
-    const imgObj = Array.isArray(res) ? res[0] : null;
-    const meta = Array.isArray(res) ? (typeof res[1] === "string" ? JSON.parse(res[1]) : res[1]) : res;
+    const { img: imgObj, meta } = splitMediaResult(res);
     if (imgObj && imgObj.image_data_uri && $("qa-sheet-img")) {
       $("qa-sheet-img").src = imgObj.image_data_uri;
       $("qa-sheet-img").hidden = false;
     }
     const box = $("audit-results");
     if (meta && box) {
-      let html = `<div class="audit-card ${meta.ok ? "pass" : "warn"}"><strong>Full QA:</strong> ${meta.ok ? "ALL CHECKS PASSED" : "NEEDS ATTENTION"} · Panels: ${(meta.panels || []).join(" | ")}</div>`;
-      if (meta.wcag) html += `<div class="audit-card ${meta.wcag.aa_pass ? "pass" : "warn"}"><strong>WCAG:</strong> min ${meta.wcag.min_ratio}:1 (${meta.wcag.aa_pass ? "AA PASS" : "BELOW AA"})</div>`;
+      let html = `<div class="audit-card ${meta.ok ? "pass" : "warn"}"><strong>Full QA:</strong> ${meta.ok ? "ALL CHECKS PASSED" : "NEEDS ATTENTION"} · Panels: ${esc((meta.panels || []).join(" | "))}</div>`;
+      if (meta.wcag) html += `<div class="audit-card ${meta.wcag.aa_pass ? "pass" : "warn"}"><strong>WCAG:</strong> min ${esc(meta.wcag.min_ratio)}:1 (${meta.wcag.aa_pass ? "AA PASS" : "BELOW AA"})</div>`;
       if ((meta.pseudo_long_overflows || []).length) html += `<div class="audit-card warn"><strong>Pseudo-Long (+100%):</strong> ${meta.pseudo_long_overflows.length} overflow(s)</div>`;
-      for (const w of (meta.warnings || [])) html += `<div class="audit-card ${w.severity || "warn"}"><strong>[${w.check}]</strong> ${w.message}</div>`;
+      for (const w of (meta.warnings || [])) {
+        const sev = ["pass", "warn", "error", "info"].includes(w.severity) ? w.severity : "warn";
+        html += `<div class="audit-card ${sev}"><strong>[${esc(w.check)}]</strong> ${esc(w.message)}</div>`;
+      }
       box.innerHTML = html;
     }
   };
@@ -1644,9 +1752,8 @@
     const vname = $("diff-ver-sel").value;
     if (!state.canvasId || !vname) return toast("Save a version snapshot first", "err");
     const res = await apiOp("canvas_version", { canvas: state.canvasId, action: "visual_diff", name: vname });
-    const meta = typeof res[0] === "string" ? JSON.parse(res[0]) : res[0];
-    const imgObj = res[1];
-    $("diff-metrics").textContent = `${meta.changed_pct}% changed · MAE ${meta.mean_abs_error} · max Δ ${meta.max_delta}`;
+    const { img: imgObj, meta } = splitMediaResult(res);
+    if (meta) $("diff-metrics").textContent = `${meta.changed_pct}% changed · MAE ${meta.mean_abs_error} · max Δ ${meta.max_delta}`;
     if (imgObj && imgObj.image_data_uri) { $("diff-img").src = imgObj.image_data_uri; $("diff-img").hidden = false; }
   };
 
@@ -1670,6 +1777,8 @@
       if (!state.canvasId) return;
       const target = btn.dataset.exp;
       let res;
+      const allCanvasIds = ((state.boot && state.boot.canvases) || []).map((c) => c.id);
+      const multiIds = allCanvasIds.length ? allCanvasIds : [state.canvasId];
       if (target === "png") res = await apiOp("export_png", { canvas: state.canvasId, scales: [1, 2] });
       else if (target === "svg") res = await apiOp("export_svg", { canvas: state.canvasId });
       else if (target === "psd") res = await apiOp("export_psd", { canvas: state.canvasId });
@@ -1681,10 +1790,10 @@
         res = await apiOp("export_animation", { canvas: state.canvasId, animation: animArg, format: target });
       }
       else if (target === "web") res = await apiOp("export_web", { canvases: [state.canvasId] });
-      else if (target === "web-single") res = await apiOp("export_web", { canvases: (state.boot.canvases || []).map((c) => c.id), single_file: true });
+      else if (target === "web-single") res = await apiOp("export_web", { canvases: multiIds, single_file: true });
       else if (target === "react") res = await apiOp("export_react", { canvases: [state.canvasId], typescript: true, css: "tailwind" });
-      else if (target === "react-vite") res = await apiOp("export_react", { canvases: (state.boot.canvases || []).map((c) => c.id), typescript: true, css: "tailwind", scaffold: true });
-      else if (target === "project-godot") res = await apiOp("export_project", { canvases: (state.boot.canvases || []).map((c) => c.id), engine: "godot" });
+      else if (target === "react-vite") res = await apiOp("export_react", { canvases: multiIds, typescript: true, css: "tailwind", scaffold: true });
+      else if (target === "project-godot") res = await apiOp("export_project", { canvases: multiIds, engine: "godot" });
       else res = await apiOp("export_screen", { canvas: state.canvasId, engine: target });
 
       $("export-output").hidden = false;
@@ -1710,26 +1819,32 @@
       const fBox = $("exp-files");
       fBox.innerHTML = filePaths.slice(0, 12).map((fp) => {
         const name = fp.split(/[\\/]/).pop();
-        return `<button class="chip mono" data-prev="${fp.replace(/"/g, "&quot;")}">${name}</button>`;
+        return `<button class="chip mono" data-prev="${esc(fp)}">${esc(name)}</button>`;
       }).join("");
       fBox.querySelectorAll("[data-prev]").forEach((fb) => {
         fb.onclick = async () => previewExportFile(fb.dataset.prev);
       });
       toast(`Exported ${target} successfully`, "ok");
-      const firstCode =
+      const firstPreview =
         filePaths.find((f) => /\.(py|xaml|axaml|qml|hpp|tsx|jsx|cs|gd|tscn|luau|html|svg)$/i.test(f)) ||
-        filePaths.find((f) => /\.json$/i.test(f));
-      if (firstCode) await previewExportFile(firstCode);
+        filePaths.find((f) => /\.json$/i.test(f)) ||
+        filePaths.find((f) => /\.(png|jpe?g|webp|gif)$/i.test(f));
+      if (firstPreview) await previewExportFile(firstPreview);
     };
   });
 
   async function previewExportFile(fp) {
-    const codeEl = $("exp-code"), frameEl = $("exp-iframe"), copyBtn = $("btn-exp-copy");
-    codeEl.hidden = true; frameEl.hidden = true; copyBtn.hidden = true;
+    const codeEl = $("exp-code"), frameEl = $("exp-iframe"), imgPrevEl = $("exp-img"), copyBtn = $("btn-exp-copy");
+    codeEl.hidden = true; frameEl.hidden = true; if (imgPrevEl) imgPrevEl.hidden = true; copyBtn.hidden = true;
     const url = `/api/export_preview?path=${encodeURIComponent(fp)}`;
     if (/\.html$/i.test(fp)) {
       frameEl.src = url;
       frameEl.hidden = false;
+    } else if (/\.(png|jpe?g|webp|gif)$/i.test(fp)) {
+      if (imgPrevEl) {
+        imgPrevEl.src = url;
+        imgPrevEl.hidden = false;
+      }
     } else {
       const r = await fetch(url);
       const ct = r.headers.get("content-type") || "";
@@ -1737,7 +1852,21 @@
         const d = await r.json();
         codeEl.textContent = d.text || d.error || "";
         codeEl.hidden = false;
+        copyBtn.hidden = !d.text;
+      } else if (ct.includes("image/svg+xml")) {
+        const txt = await r.text();
+        if (imgPrevEl) {
+          imgPrevEl.src = url;
+          imgPrevEl.hidden = false;
+        }
+        codeEl.textContent = txt;
+        codeEl.hidden = false;
         copyBtn.hidden = false;
+      } else if (ct.startsWith("image/")) {
+        if (imgPrevEl) {
+          imgPrevEl.src = url;
+          imgPrevEl.hidden = false;
+        }
       }
     }
   }
@@ -1813,15 +1942,16 @@
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === "k") { e.preventDefault(); $("btn-cmdk").click(); return; }
-    if (mod && k === "z") { e.preventDefault(); $("btn-undo").click(); return; }
-    if (mod && k === "y") { e.preventDefault(); $("btn-redo").click(); return; }
 
     if (isTypingTarget(e.target) || state.activeModal) return;
 
+    if (mod && k === "z") { e.preventDefault(); (e.shiftKey ? $("btn-redo") : $("btn-undo")).click(); return; }
+    if (mod && k === "y") { e.preventDefault(); $("btn-redo").click(); return; }
     if (mod && k === "d" && state.selectedId) { e.preventDefault(); $("btn-el-dup").click(); return; }
     if ((e.key === "Delete" || e.key === "Backspace") && state.selectedId) { e.preventDefault(); $("btn-el-del").click(); return; }
     if (e.key === "Escape" && state.selectedId) { clearSelection(); return; }
     if (e.key === "?") { e.preventDefault(); openModal("modal-shortcuts"); return; }
+    if (!mod && !e.altKey && k === "n") { e.preventDefault(); openModal("modal-new", $("btn-new-canvas")); return; }
     if (k === "i") { $("btn-ids").click(); return; }
     if (k === "g") { $("btn-guides").click(); return; }
     if (e.key === "+" || e.key === "=") { setZoom(state.zoom * 1.25); return; }
@@ -1839,14 +1969,16 @@
     }
   });
 
-  // Live SSE Sync (Combined Mode + Multi-Tab Sync)
+  // Live SSE Sync (Combined Mode + Multi-Tab Sync, debounced to avoid redundant reloads)
   const es = new EventSource("/events");
   es.onopen = () => $("sse-dot").classList.remove("off");
   es.onerror = () => $("sse-dot").classList.add("off");
-  es.onmessage = async (ev) => {
+  es.onmessage = (ev) => {
     try {
       const d = JSON.parse(ev.data);
-      await bootstrap(d.canvas || state.canvasId);
+      const pick = d.canvas || state.canvasId;
+      clearTimeout(state.sseTimer);
+      state.sseTimer = setTimeout(() => { bootstrap(pick).catch(() => {}); }, 120);
     } catch (_) {}
   };
 

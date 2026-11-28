@@ -40,7 +40,7 @@ def set_pin(canvas: str, x: str = "left", y: str = "top", ids: list[str] | None 
         raise ValueError(f"x must be one of {', '.join(lay.PIN_X)}")
     if y not in lay.PIN_Y:
         raise ValueError(f"y must be one of {', '.join(lay.PIN_Y)}")
-    targets = st.select(c, ids, group)
+    targets = st.select(c, _maybe_json(ids), group)
     st.checkpoint(c)
     for el in targets:
         if x == "left" and y == "top":
@@ -61,13 +61,17 @@ def resize_canvas(canvas: str, width: int | None = None, height: int | None = No
     safe = None
     if preset:
         pw, ph, safe, _ = lay.preset(preset)
-        width, height = width or pw, height or ph
-    if not width or not height:
+        width = pw if width is None else width
+        height = ph if height is None else height
+    if width is None or height is None:
         raise ValueError("give width and height, or a preset")
+    iw, ih = int(width), int(height)
+    if not (1 <= iw <= 8192 and 1 <= ih <= 8192):
+        raise ValueError("width and height must be between 1 and 8192")
     r = st.renderer(c)
     st.checkpoint(c)
     try:
-        warnings = lay.apply_resize(c, r, int(width), int(height))
+        warnings = lay.apply_resize(c, r, iw, ih)
         if preset:
             c["device"] = str(preset).lower()
             if safe and any(safe):
@@ -96,6 +100,12 @@ def preview_resolutions(canvas: str, sizes: list | None = None, cell: int = 480,
     st = store()
     c = st.get(canvas)
     wanted = _maybe_json(sizes) or [[1920, 1080], [2560, 1080], [1280, 800], [1440, 1080], "mobile-game-landscape"]
+    if isinstance(wanted, str):
+        wanted = [wanted]
+    cell = max(64, min(1024, int(cell)))
+    guide_list = _maybe_json(guides)
+    if isinstance(guide_list, str):
+        guide_list = [guide_list]
     r = st.renderer(c)
     tiles = []
     warnings: list[str] = []
@@ -105,7 +115,11 @@ def preview_resolutions(canvas: str, sizes: list | None = None, cell: int = 480,
             w, h, safe, _ = lay.preset(item)
             label = f"{item} {w}x{h}"
         else:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError(f"each size must be a preset name or [width, height] (got {item!r})")
             w, h = int(item[0]), int(item[1])
+            if not (1 <= w <= 8192 and 1 <= h <= 8192):
+                raise ValueError(f"size dimensions must be between 1 and 8192 (got {w}x{h})")
             label = f"{w}x{h}"
         copy_c, warn = lay.resized_copy(c, r, w, h)
         if safe and any(safe):
@@ -116,9 +130,9 @@ def preview_resolutions(canvas: str, sizes: list | None = None, cell: int = 480,
         img = rr.render()
         warnings += rr.warnings
         view = PILImage.alpha_composite(backdrop(img.size, "checker", {}), img)
-        if guides:
+        if guide_list:
             from .viewing import draw_guides
-            draw_guides(view, list(_maybe_json(guides)), copy_c, scale)
+            draw_guides(view, list(guide_list), copy_c, scale)
         tiles.append((label, view))
     pad, label_h = 10, 18
     cols = min(3, len(tiles))
@@ -252,8 +266,12 @@ def generate_from_template(template: str, rows: list[dict], name_prefix: str | N
         raise ValueError("rows must be a non-empty list of objects")
     if len(rows) > 500:
         raise ValueError("at most 500 rows per call")
+    exp_spec = _maybe_json(export) if export is not None else None
+    if exp_spec is not None and not isinstance(exp_spec, dict):
+        raise ValueError("export must be an object of export_asset arguments")
     prefix = slugify(name_prefix or src["id"], "item")
     made = []
+    seen_names: set[str] = set()
     warnings: list[str] = []
     exported = []
     for i, raw in enumerate(rows):
@@ -261,8 +279,13 @@ def generate_from_template(template: str, rows: list[dict], name_prefix: str | N
             raise ValueError(f"row {i} must be an object")
         row = dict(raw)
         name = slugify(str(row.pop("name", f"{prefix}_{i + 1}")), "item")
-        if name_prefix and not name.startswith(prefix):
+        if name_prefix and not (name == prefix or name.startswith(prefix + "_")):
             name = f"{prefix}_{name}"
+        if name == src["id"]:
+            raise ValueError(f"row {i}: generated canvas name '{name}' cannot overwrite the template itself")
+        if name in seen_names:
+            raise ValueError(f"row {i}: duplicate generated canvas name '{name}' in rows")
+        seen_names.add(name)
         colors = _maybe_json(row.pop("colors", None)) or {}
         props = _maybe_json(row.pop("props", None)) or {}
         if name in st.canvases:
@@ -283,9 +306,9 @@ def generate_from_template(template: str, rows: list[dict], name_prefix: str | N
             raise ValueError(f"row {i} ({name}): {exc}") from exc
         st.save_canvas(c)
         made.append(name)
-        if export:
+        if exp_spec:
             from .server import export_asset
-            res = export_asset(name, **{k: v for k, v in _maybe_json(export).items() if k != "name"})
+            res = export_asset(name, **{k: v for k, v in exp_spec.items() if k not in ("name", "canvas")})
             exported.append(res["files"][0]["file"] if res.get("files") else name)
     out: dict = {"template": src["id"], "canvases": made}
     if exported:
@@ -296,18 +319,24 @@ def generate_from_template(template: str, rows: list[dict], name_prefix: str | N
 
 
 
-def _wrap_rows(r, elements, mode, gap, cont_el, padding, max_width, origin, align, justify):
+def _wrap_rows(r, elements, mode, gap, cont_el, padding, max_width, origin, align, justify, hug=False):
     """Greedy line breaking for wrap=true, then each line laid out as a row."""
     if mode != "row":
         raise ValueError("wrap works with mode='row' (items flow left to right, then onto the next line)")
     if not elements:
         raise ValueError("nothing to arrange - pass element ids or a group that has elements")
+    if max_width is not None:
+        mw = float(max_width)
+        if not math.isfinite(mw) or mw <= 0:
+            raise ValueError("max_width must be positive")
+    else:
+        mw = None
     if cont_el is not None:
         frame = r.element_box(cont_el)
-        limit = frame[2] - frame[0] - 2 * padding
+        limit = mw if (hug and mw is not None) else (frame[2] - frame[0] - 2 * padding)
         x0, y0 = frame[0] + padding, frame[1] + padding
-    elif max_width:
-        limit = float(max_width)
+    elif mw is not None:
+        limit = mw
         first = r.element_box(elements[0])
         x0, y0 = (float(origin[0]), float(origin[1])) if origin else (first[0], first[1])
     else:
@@ -325,7 +354,12 @@ def _wrap_rows(r, elements, mode, gap, cont_el, padding, max_width, origin, alig
     moves, content, y = [], None, y0
     share = {"center": 0.5, "end": 1.0}.get(justify, 0.0)
     for line in lines:
-        lc, lm = lay.arrange(r, line, "row", gap, None, (x0, y), None, 0.0, align, "start")
+        line_gap = gap
+        if justify == "space-between" and len(line) > 1:
+            items_w = sum(r.element_box(el)[2] - r.element_box(el)[0] for el in line)
+            if limit > items_w:
+                line_gap = (limit - items_w) / (len(line) - 1)
+        lc, lm = lay.arrange(r, line, "row", line_gap, None, (x0, y), None, 0.0, align, "start")
         shift = max(0.0, limit - (lc[2] - lc[0])) * share
         moves += [(e, dx + shift, dy) for e, dx, dy in lm]
         lc = (lc[0] + shift, lc[1], lc[2] + shift, lc[3])
@@ -364,18 +398,25 @@ def arrange_elements(canvas: str, mode: str = "row", ids: list[str] | None = Non
     """
     st = store()
     c = st.get(canvas)
+    mode_l = str(mode).lower()
+    if mode_l not in ("row", "column", "grid"):
+        raise ValueError("mode must be 'row', 'column' or 'grid'")
+    for value, allowed in ((align, ("start", "center", "end")), (justify, ("start", "center", "end", "space-between"))):
+        if value not in allowed:
+            raise ValueError(f"'{value}' must be one of {', '.join(allowed)}")
     if live:
         if not container:
             raise ValueError("live layout needs a container (the frame that holds and re-flows the items)")
         cont = st.find(c, container)
-        refs = [str(i) for i in (_maybe_json(ids) or [])] or ([f"group:{group}"] if group else [])
+        raw_refs = [str(i) for i in (_maybe_json(ids) or [])] or ([f"group:{group}"] if group else [])
+        refs = [ref for ref in raw_refs if ref != cont["id"]]
         if not refs:
             raise ValueError("give ids (element ids or 'group:<name>' entries) or a group for the live layout")
         for ref in refs:
             if not ref.startswith("group:"):
                 st.find(c, ref)
         st.checkpoint(c)
-        cont["layout"] = {"mode": mode, "children": refs, "gap": gap, "padding": _maybe_json(padding),
+        cont["layout"] = {"mode": mode_l, "children": refs, "gap": gap, "padding": _maybe_json(padding),
                           "align": align, "justify": justify, "wrap": bool(wrap), "hug": hug,
                           **({"columns": columns} if columns else {})}
         try:
@@ -384,7 +425,7 @@ def arrange_elements(canvas: str, mode: str = "row", ids: list[str] | None = Non
             st.drop_checkpoint(c)
             raise
         return {"container": _summary(st, c, cont), "layout": cont["layout"]}
-    elements = st.select(c, ids, group)
+    elements = st.select(c, _maybe_json(ids), group)
     r = st.renderer(c)
     box = None
     cont_el = None
@@ -392,32 +433,29 @@ def arrange_elements(canvas: str, mode: str = "row", ids: list[str] | None = Non
         cont_el = st.find(c, container)
         elements = [e for e in elements if e is not cont_el]
         box = r.element_box(cont_el)
-    for value, allowed in ((align, ("start", "center", "end")), (justify, ("start", "center", "end", "space-between"))):
-        if value not in allowed:
-            raise ValueError(f"'{value}' must be one of {', '.join(allowed)}")
     if hug and cont_el is None:
         raise ValueError("hug needs a container")
+    if hug and cont_el["type"] != "rect":
+        raise ValueError("hug works with a rect container")
+    pad_val = float(padding)
     if hug:
         box = None
         ob = r.element_box(cont_el)
-        origin = [ob[0] + padding, ob[1] + padding]
+        origin = [ob[0] + pad_val, ob[1] + pad_val]
     if wrap:
-        content, moves = _wrap_rows(r, elements, mode, float(gap), cont_el, float(padding), max_width,
-                                    _maybe_json(origin), align, justify)
+        content, moves = _wrap_rows(r, elements, mode_l, float(gap), cont_el, pad_val, max_width,
+                                    _maybe_json(origin), align, justify, hug=bool(hug))
     else:
-        content, moves = lay.arrange(r, elements, mode, float(gap), columns,
-                                     tuple(_maybe_json(origin)) if origin else None, box, float(padding), align,
+        content, moves = lay.arrange(r, elements, mode_l, float(gap), columns,
+                                     tuple(_maybe_json(origin)) if origin else None, box, pad_val, align,
                                      justify)
     st.checkpoint(c)
     for el, dx, dy in moves:
         st.shift(el, dx, dy)
     if hug:
-        if cont_el["type"] != "rect":
-            st.drop_checkpoint(c)
-            raise ValueError("hug works with a rect container")
-        cont_el["x"], cont_el["y"] = content[0] - padding, content[1] - padding
-        cont_el["width"] = round(content[2] - content[0] + 2 * padding, 3)
-        cont_el["height"] = round(content[3] - content[1] + 2 * padding, 3)
+        cont_el["x"], cont_el["y"] = content[0] - pad_val, content[1] - pad_val
+        cont_el["width"] = round(content[2] - content[0] + 2 * pad_val, 3)
+        cont_el["height"] = round(content[3] - content[1] + 2 * pad_val, 3)
     st.save_canvas(c)
     out = {"arranged": [e["id"] for e, _, _ in moves],
            "content_box_xywh": [round(content[0], 2), round(content[1], 2), round(content[2] - content[0], 2),
@@ -452,7 +490,17 @@ def scatter(canvas: str, id: str, count: int, area: list[float], seed: int = 1, 
     if not isinstance(a, list) or len(a) != 4:
         raise ValueError("area must be [x, y, width, height]")
     x0, y0, w, h = (float(v) for v in a)
-    pts = lay.scatter_plan(count, (x0, y0, x0 + w, y0 + h), int(seed), float(min_distance), shape)
+    if w <= 0 or h <= 0:
+        raise ValueError("area width and height must be positive")
+    shape_l = str(shape or "rect").lower()
+    if shape_l not in ("rect", "ellipse"):
+        raise ValueError("shape must be 'rect' or 'ellipse'")
+    min_d = float(min_distance)
+    if min_d < 0:
+        raise ValueError("min_distance cannot be negative")
+    pts = lay.scatter_plan(count, (x0, y0, x0 + w, y0 + h), int(seed), min_d, shape_l)
+    if not pts:
+        raise ValueError("could not place any scatter points inside area with given min_distance")
     rng = random.Random(int(seed) * 7919 + 1)
     r = st.renderer(c)
     sb = r.element_box(src)
@@ -460,11 +508,15 @@ def scatter(canvas: str, id: str, count: int, area: list[float], seed: int = 1, 
 
     def pick(rangev, default):
         rv = _maybe_json(rangev)
-        if not rangev:
+        if rv is None or rv == "" or rv == []:
             return default
         if isinstance(rv, (int, float)):
             return float(rv)
-        return rng.uniform(float(rv[0]), float(rv[1]))
+        if isinstance(rv, (list, tuple)):
+            if len(rv) == 1:
+                return float(rv[0])
+            return rng.uniform(float(rv[0]), float(rv[1]))
+        raise ValueError(f"range must be a number or [min, max] (got {rangev!r})")
 
     grp = group or f"{src['id']}_scatter"
     base_id = slugify(new_id or src["id"], "s")
@@ -504,8 +556,10 @@ def scatter(canvas: str, id: str, count: int, area: list[float], seed: int = 1, 
             spread = float(spec.pop("spread", 1.0))
             arng = random.Random(int(seed) * 31 + 7)
             _, anim = st.get_animation(c, spec.get("animation", ""))
-            last = max(k["t"] for k in anim_mod.normalize_keyframes(_maybe_json(spec.get("keyframes")),
-                                                                    anim["duration"], 0.0))
+            kfs = anim_mod.normalize_keyframes(_maybe_json(spec.get("keyframes")), anim["duration"], 0.0)
+            if not kfs:
+                raise ValueError("animate.keyframes must be non-empty")
+            last = max(k["t"] for k in kfs)
             spread = max(0.0, min(spread, float(anim["duration"]) - last))
             for el in made:
                 _set_keyframes(c, {**spec, "target": el["id"], "offset": round(arng.uniform(0, spread), 3)},
@@ -533,7 +587,7 @@ def copy_elements(source_canvas: str, target_canvas: str, ids: list[str] | None 
     st = store()
     src = st.get(source_canvas)
     dst = st.get(target_canvas)
-    items = st.select(src, ids, group)
+    items = st.select(src, _maybe_json(ids), group)
     taken = {e["id"] for e in dst["elements"]}
     rename: dict[str, str] = {}
     for el in items:
@@ -546,21 +600,37 @@ def copy_elements(source_canvas: str, target_canvas: str, ids: list[str] | None 
         rename[el["id"]] = new
     st.checkpoint(dst)
     made = []
+    deferred_clips: list[tuple[dict, str]] = []
     try:
         for el in items:
             clone = copy.deepcopy(el)
             clone["id"] = rename[el["id"]]
-            if clone.get("clip"):
-                clone["clip"] = rename.get(clone["clip"])
-                if clone["clip"] is None:
-                    clone.pop("clip")
+            orig_clip = clone.pop("clip", None)
+            mapped_clip = rename.get(orig_clip) if orig_clip else None
+            if isinstance(clone.get("layout"), dict) and isinstance(clone["layout"].get("children"), list):
+                new_children = []
+                for ref in clone["layout"]["children"]:
+                    if isinstance(ref, str) and ref.startswith("group:"):
+                        new_children.append(ref)
+                    elif ref in rename:
+                        new_children.append(rename[ref])
+                if new_children:
+                    clone["layout"]["children"] = new_children
+                else:
+                    clone.pop("layout", None)
             clone.pop("layer", None)
             if layer:
                 clone["layer"] = layer
             st.shift(clone, float(dx), float(dy))
             etype = clone.pop("type")
             new_el, _ = st.add_element(dst, etype, clone, checkpoint=False)
+            if mapped_clip:
+                deferred_clips.append((new_el, mapped_clip))
             made.append(new_el["id"])
+        for new_el, clip_id in deferred_clips:
+            st.find(dst, clip_id)
+            new_el["clip"] = clip_id
+            st._validate(dst, new_el)
     except Exception:
         st.drop_checkpoint(dst)
         st.save_canvas(dst)
@@ -604,6 +674,12 @@ def export_bitmap_font(name: str, characters: str = "0123456789+-x%.,:!", size: 
         raise ValueError("characters is empty - pass the text whose glyphs you need, e.g. '0123456789:'")
     if len(chars) > 256:
         raise ValueError("at most 256 characters")
+    size = float(size)
+    if not math.isfinite(size) or size <= 0:
+        raise ValueError("size must be positive")
+    padding = int(padding)
+    if padding < 0:
+        raise ValueError("padding cannot be negative")
     fill, stroke, style = _maybe_json(fill), _maybe_json(stroke), _maybe_json(style)
     base_style: dict = {}
     if isinstance(style, str):
@@ -656,25 +732,33 @@ def export_bitmap_font(name: str, characters: str = "0123456789+-x%.,:!", size: 
                      f"xoffset={-margin} yoffset={-margin} xadvance={xadv} page=0 chnl=15")
         meta[ch] = {**f, "xadvance": xadv}
     (folder / f"{base}.fnt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (folder / f"{base}.json").write_text(json.dumps({"atlas": png.name, "lineHeight": line_h, "base": round(ascent),
-                                                     "offset": [-margin, -margin], "glyphs": meta},
-                                                    ensure_ascii=False, indent=1), encoding="utf-8")
+    json_path = folder / f"{base}.json"
+    json_path.write_text(json.dumps({"atlas": png.name, "lineHeight": line_h, "base": round(ascent),
+                                     "offset": [-margin, -margin], "glyphs": meta},
+                                    ensure_ascii=False, indent=1), encoding="utf-8")
     sample = preview_text or "".join(chars[:12])
-    width = sum(int(round(next((g[2] for g in glyphs if g[0] == ch), size / 2) + letter_spacing)) for ch in sample)
-    view = PILImage.new("RGBA", (max(16, width + 2 * margin + 16), line_h + 2 * margin + 16), (0, 0, 0, 0))
-    x = 8
     lookup = {g[0]: g for g in glyphs}
     missing = [ch for ch in sample if ch not in lookup and ch != " "]
+    placements: list[tuple[PILImage.Image, int]] = []
+    cx = 0
+    min_x, max_x = 0, 0
     for ch in sample:
         g = lookup.get(ch)
         if g is None:
-            x += int(size / 3)
+            cx += max(1, int(size / 3))
+            max_x = max(max_x, cx)
             continue
-        view.alpha_composite(g[1], (x, 8))
-        x += int(round(g[2] + letter_spacing))
+        placements.append((g[1], cx))
+        min_x = min(min_x, cx)
+        max_x = max(max_x, cx + g[1].width)
+        cx += int(round(g[2] + letter_spacing))
+    span_w = max(16, (max_x - min_x) + 16)
+    view = PILImage.new("RGBA", (span_w, line_h + 2 * margin + 16), (0, 0, 0, 0))
+    for g_img, px in placements:
+        view.alpha_composite(g_img, (px - min_x + 8, 8))
     shown = PILImage.alpha_composite(backdrop(view.size, "checker", {}), view)
-    info: dict = {"png": str(png), "fnt": str(folder / f"{base}.fnt"), "glyphs": len(glyphs),
-                  "line_height": line_h, "atlas_size": list(atlas.size)}
+    info: dict = {"png": str(png), "fnt": str(folder / f"{base}.fnt"), "json": str(json_path),
+                  "glyphs": len(glyphs), "line_height": line_h, "atlas_size": list(atlas.size)}
     if missing:
         info["note"] = f"preview_text uses characters that are not in the font: {''.join(sorted(set(missing)))}"
     return [Image(data=_png_bytes(shown.convert("RGB")), format="png"), json.dumps(info, ensure_ascii=False)]

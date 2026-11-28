@@ -460,6 +460,7 @@ html, body {
 .audit-card { padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--raised); font-size: 11.5px; }
 .audit-card.warn, .audit-card.error { border-color: rgba(239, 68, 68, 0.45); }
 .audit-card.pass { border-color: rgba(34, 197, 94, 0.45); }
+.audit-card.conflict { border-color: var(--amber-border); color: var(--amber); font-size: 11px; margin-bottom: 6px; }
 
 /* Modals with @starting-style spring entry (ui-animation) */
 .modal-bg {
@@ -532,6 +533,7 @@ html, body {
 .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .kv-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; font-size: 11.5px; border-bottom: 1px solid var(--line); }
 .diff-img { width: 100%; margin-top: 12px; border: 1px solid var(--line); border-radius: 7px; }
+.exp-img { max-height: 320px; object-fit: contain; background: var(--void); }
 
 /* Error Shake Feedback (ui-animation) */
 .shake { animation: uif-shake 240ms var(--ease-shake); border-color: var(--red) !important; }

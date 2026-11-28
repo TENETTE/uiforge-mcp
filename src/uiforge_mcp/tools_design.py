@@ -127,7 +127,10 @@ def make_palette(base: str, name: str = "primary", apply: bool = False, mode: st
 
 
 _NOT_COLOURS = {"code", "text", "font", "use", "type", "blend", "align", "join", "profile", "space", "path",
-                "fit", "anchor", "id", "group", "layer", "clip", "source", "d", "op", "decoration", "lang"}
+                "fit", "anchor", "id", "group", "layer", "clip", "source", "d", "op", "decoration", "lang",
+                "material", "name", "variant", "corner", "shape", "preset", "title", "label", "placeholder",
+                "selected", "unit", "bind", "note", "href", "link", "icon", "keycap", "badge", "rarity",
+                "sublabel", "subvalue", "subtitle", "cap", "easing", "target", "property", "expr"}
 
 
 def _colour_matcher(src: str, colors: dict):
@@ -184,6 +187,13 @@ def _recolour(node: Any, rules, colors: dict, key: str | None = None) -> tuple[A
 
 
 def _refont(node: Any, fonts: dict) -> tuple[Any, int]:
+    if isinstance(node, list):
+        total, out = 0, []
+        for item in node:
+            new, n = _refont(item, fonts)
+            out.append(new)
+            total += n
+        return out, total
     if isinstance(node, dict):
         total, out = 0, {}
         for k, v in node.items():
@@ -194,6 +204,26 @@ def _refont(node: Any, fonts: dict) -> tuple[Any, int]:
                 total += n
         return out, total
     return node, 0
+
+
+def _apply_props_patch(el: dict, props: dict) -> None:
+    """Apply update_element-equivalent patch in place (merge style key-by-key, pop None keys, forbid id/type)."""
+    patch = _prepare_update(el, props)
+    if "id" in patch or "type" in patch:
+        raise ValueError("id and type cannot be changed; duplicate or re-add the element instead")
+    for key, value in patch.items():
+        if key == "style" and isinstance(value, dict) and isinstance(el.get("style"), (dict, str)):
+            merged = dict(el["style"]) if isinstance(el["style"], dict) else {"use": el["style"]}
+            for sk, sv in value.items():
+                if sv is None:
+                    merged.pop(sk, None)
+                else:
+                    merged[sk] = sv
+            el["style"] = merged
+        elif value is None:
+            el.pop(key, None)
+        else:
+            el[key] = value
 
 
 def _matches(el: dict, where: dict) -> bool:
@@ -228,7 +258,8 @@ def restyle(canvases: list[str] | None = None, replace_colors: dict | None = Non
     """
     st = store()
     colors = st.theme.get("colors", {})
-    names = _maybe_json(canvases) or list(st.canvases)
+    raw_names = _maybe_json(canvases)
+    names = [raw_names] if isinstance(raw_names, str) else (list(raw_names) if raw_names else list(st.canvases))
     replace_colors, replace_fonts = _maybe_json(replace_colors) or {}, _maybe_json(replace_fonts) or {}
     where, props = _maybe_json(where) or {}, _maybe_json(props)
     texts = {str(k): str(v) for k, v in (_maybe_json(replace_text) or {}).items() if str(k)}
@@ -247,9 +278,9 @@ def restyle(canvases: list[str] | None = None, replace_colors: dict | None = Non
             if not _matches(el, where):
                 continue
             before = changes
-            for k in ("style", "tint", "color", "colors"):
+            for k in ("style", "tint", "color", "colors", "runs"):
                 if k in el and rules:
-                    el[k], n = _recolour(el[k], rules, colors, None if k == "style" else k)
+                    el[k], n = _recolour(el[k], rules, colors, None if k in ("style", "runs") else k)
                     changes += n
             if fonts:
                 if isinstance(el.get("font"), str) and el["font"].lower() in fonts:
@@ -257,13 +288,24 @@ def restyle(canvases: list[str] | None = None, replace_colors: dict | None = Non
                 if isinstance(el.get("style"), dict):
                     el["style"], n = _refont(el["style"], fonts)
                     changes += n
-            if texts and isinstance(el.get("text"), str):
-                original = el["text"]
-                for old, new in texts.items():
-                    el["text"] = el["text"].replace(old, new)
-                changes += original != el["text"]
+                if isinstance(el.get("runs"), list):
+                    el["runs"], n = _refont(el["runs"], fonts)
+                    changes += n
+            if texts:
+                if isinstance(el.get("text"), str):
+                    original = el["text"]
+                    for old, new in texts.items():
+                        el["text"] = el["text"].replace(old, new)
+                    changes += original != el["text"]
+                if isinstance(el.get("runs"), list):
+                    for run in el["runs"]:
+                        if isinstance(run, dict) and isinstance(run.get("text"), str):
+                            orig_r = run["text"]
+                            for old, new in texts.items():
+                                run["text"] = run["text"].replace(old, new)
+                            changes += orig_r != run["text"]
             if props:
-                el.update(_prepare_update(el, props))
+                _apply_props_patch(el, props)
                 changes += 1
             if changes > before:
                 touched.append(el["id"])
@@ -323,7 +365,9 @@ def find_elements(canvas: str | None = None, like: str | None = None, type: str 
         ref = st.find(st.get(canvas), like)
         rs = resolve_style(ref.get("style"), st.theme)
         probe = (ref["type"], ref.get("style") if isinstance(ref.get("style"), str) else None,
-                 repr(rs.get("fill")), repr(rs.get("stroke")), ref.get("font") or rs.get("font"),
+                 json.dumps(rs.get("fill"), sort_keys=True, default=str),
+                 json.dumps(rs.get("stroke"), sort_keys=True, default=str),
+                 ref.get("font") or rs.get("font"),
                  ref.get("size") or rs.get("size"), ref.get("radius"))
     match_color = _colour_matcher(color, colors) if color else None
     found: dict[str, list[str]] = {}
@@ -334,7 +378,9 @@ def find_elements(canvas: str | None = None, like: str | None = None, type: str 
             rs = resolve_style(el.get("style"), st.theme)
             if probe is not None:
                 key = (el["type"], el.get("style") if isinstance(el.get("style"), str) else None,
-                       repr(rs.get("fill")), repr(rs.get("stroke")), el.get("font") or rs.get("font"),
+                       json.dumps(rs.get("fill"), sort_keys=True, default=str),
+                       json.dumps(rs.get("stroke"), sort_keys=True, default=str),
+                       el.get("font") or rs.get("font"),
                        el.get("size") or rs.get("size"), el.get("radius"))
                 if key != probe:
                     continue
@@ -349,10 +395,16 @@ def find_elements(canvas: str | None = None, like: str | None = None, type: str 
                 continue
             if font and str(el.get("font") or rs.get("font") or "").lower() != font.lower():
                 continue
-            if text_contains and text_contains.lower() not in str(el.get("text", "")).lower():
-                continue
+            if text_contains:
+                hay_parts = [str(el.get("text", "")), str(el.get("label", ""))]
+                if isinstance(el.get("runs"), list):
+                    hay_parts.extend(str(r.get("text", "")) for r in el["runs"] if isinstance(r, dict))
+                if text_contains.lower() not in " ".join(hay_parts).lower():
+                    continue
             if match_color:
-                _, n = _recolour({"style": rs, "tint": el.get("tint")}, [(match_color, "#000000")], colors)
+                probe_node = {"style": rs, "tint": el.get("tint"), "color": el.get("color"),
+                              "colors": el.get("colors"), "runs": el.get("runs")}
+                _, n = _recolour(probe_node, [(match_color, "#000000")], colors)
                 if not n:
                     continue
             hits.append(el["id"])
@@ -397,39 +449,56 @@ def _difference(a, b):
 
 def _line_outline(g, res_join: str):
     import pyclipper
-    po = pyclipper.PyclipperOffset(arc_tolerance=0.1 * _Q)
+    jt = {"round": pyclipper.JT_ROUND, "miter": pyclipper.JT_MITER, "bevel": pyclipper.JT_SQUARE}.get(
+        res_join, pyclipper.JT_ROUND
+    )
+    po = pyclipper.PyclipperOffset(miter_limit=4.0, arc_tolerance=0.1 * _Q)
     out = []
     for pts, closed, width, cap in g.lines:
         po.Clear()
         end = (pyclipper.ET_CLOSEDLINE if closed else
-               pyclipper.ET_OPENROUND if cap == "round" else pyclipper.ET_OPENBUTT)
-        po.AddPath([(round(x * _Q), round(y * _Q)) for x, y in pts], pyclipper.JT_ROUND, end)
+               pyclipper.ET_OPENROUND if cap == "round" else
+               pyclipper.ET_OPENSQUARE if cap == "square" else pyclipper.ET_OPENBUTT)
+        po.AddPath([(round(x * _Q), round(y * _Q)) for x, y in pts], jt, end)
         out += po.Execute(width / 2 * _Q)
     return pyclipper.SimplifyPolygons(out, pyclipper.PFT_NONZERO) if out else []
 
 
 def _rdp(points, tol: float):
-    """Ramer-Douglas-Peucker on a closed outline."""
+    """Iterative Ramer-Douglas-Peucker on a closed outline (immune to RecursionError)."""
     pts = list(points)
     if len(pts) < 4:
         return pts
 
-    def rec(seg):
-        (ax, ay), (bx, by) = seg[0], seg[-1]
-        dx, dy = bx - ax, by - ay
-        n = math.hypot(dx, dy) or 1e-12
-        best, idx = -1.0, 0
-        for i in range(1, len(seg) - 1):
-            px, py = seg[i]
-            d = abs(dy * px - dx * py + bx * ay - by * ax) / n
-            if d > best:
-                best, idx = d, i
-        if best <= tol:
-            return [seg[0], seg[-1]]
-        return rec(seg[:idx + 1])[:-1] + rec(seg[idx:])
+    def simplify_open(seg):
+        n_pts = len(seg)
+        if n_pts <= 2:
+            return list(seg)
+        keep = [False] * n_pts
+        keep[0] = keep[-1] = True
+        stack = [(0, n_pts - 1)]
+        while stack:
+            lo, hi = stack.pop()
+            if hi - lo <= 1:
+                continue
+            ax, ay = seg[lo]
+            bx, by = seg[hi]
+            dx, dy = bx - ax, by - ay
+            norm = math.hypot(dx, dy) or 1e-12
+            best, idx = -1.0, lo
+            for i in range(lo + 1, hi):
+                px, py = seg[i]
+                d = abs(dy * px - dx * py + bx * ay - by * ax) / norm
+                if d > best:
+                    best, idx = d, i
+            if best > tol:
+                keep[idx] = True
+                stack.append((lo, idx))
+                stack.append((idx, hi))
+        return [seg[i] for i in range(n_pts) if keep[i]]
 
     far = max(range(len(pts)), key=lambda i: (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2)
-    return rec(pts[:far + 1])[:-1] + rec(pts[far:] + [pts[0]])[:-1]
+    return simplify_open(pts[:far + 1])[:-1] + simplify_open(pts[far:] + [pts[0]])[:-1]
 
 
 def _d(polys) -> str:
@@ -463,6 +532,9 @@ def path_ops(canvas: str, id: str, action: str = "flatten", distance: float = 2,
         raise ValueError("action must be 'flatten', 'offset', 'outline_stroke' or 'simplify'")
     if join not in ("round", "miter", "bevel"):
         raise ValueError("join must be 'round', 'miter' or 'bevel'")
+    dist_val = float(distance)
+    if not math.isfinite(dist_val):
+        raise ValueError("distance must be a finite number")
     if el["type"] not in VECTOR_TYPES and el["type"] != "text":
         raise ValueError(f"'{id}' is a {el['type']}; path_ops works on shapes, lines and text (not images, instances)")
     style = resolve_style(el.get("style"), st.theme)
@@ -530,8 +602,15 @@ def path_ops(canvas: str, id: str, action: str = "flatten", distance: float = 2,
             c["elements"].insert(index + 1, made)
             if act == "outline_stroke" and not keep_original and el["type"] not in LINE_TYPES:
                 base = el.get("style")
-                el["style"] = ({"use": base} if isinstance(base, str) else dict(base or {}))
-                el["style"]["stroke"] = None
+                if isinstance(base, str):
+                    el["style"] = {"use": base, "stroke": None}
+                else:
+                    st_d = dict(base or {})
+                    if "use" in st_d:
+                        st_d["stroke"] = None
+                    else:
+                        st_d.pop("stroke", None)
+                    el["style"] = st_d
             elif act == "outline_stroke" and not keep_original:
                 c["elements"].remove(el)
     except Exception:
@@ -571,7 +650,13 @@ def vectorize_image(canvas: str, path: str, x: float = 0, y: float = 0, width: f
     regions = trace(img, colors, max(0.25, min(2.0, float(detail))), max(0, min(3, int(smooth))))
     if not regions:
         raise ValueError("nothing to trace (the image is empty or fully transparent)")
-    s = float(width) / img.width if width else 1.0
+    if width is not None:
+        w_val = float(width)
+        if not math.isfinite(w_val) or w_val <= 0:
+            raise ValueError("width must be a positive finite number")
+        s = w_val / img.width
+    else:
+        s = 1.0
     grp = slugify(group or f"vector_{src.stem}", "vector")
     st.checkpoint(c)
     made = []
@@ -644,11 +729,12 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
     sizes = [float(e.get("size") or 0) for e in src["elements"] if e["type"] == "text"]
     big = max(sizes) * 0.7 if sizes else 0
     shapes = [(0.3, "round", 1.0), (2.0, "round", 1.6), (1.0, "cut", 1.0), (1.5, "round", 0.6), (0.0, "round", 2.0)]
+    target_names = [f"{src['id']}_v{i + 1}" for i in range(count)]
+    colliding = [n for n in target_names if n in st.canvases]
+    if colliding:
+        raise ValueError(f"canvas '{colliding[0]}' already exists - delete it or pass another seed / canvas")
     made, notes = [], []
-    for i in range(count):
-        name = f"{src['id']}_v{i + 1}"
-        if name in st.canvases:
-            raise ValueError(f"canvas '{name}' already exists - delete it or pass another seed / canvas")
+    for i, name in enumerate(target_names):
         clone = st.duplicate_canvas(src, name)
         desc = []
         if "palette" in vary:
@@ -662,6 +748,9 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
                         over[k] = _hue(v, theme_colors, deg, sat)
                     except ValueError:
                         pass
+            for k, v in (src.get("colors") or {}).items():
+                if isinstance(v, str) and v.startswith("$"):
+                    over[k] = v
             clone["colors"] = over
             if clone.get("background") and isinstance(clone["background"], (str, dict)):
                 clone["background"] = _recolor_all(clone["background"], theme_colors, deg, sat)
@@ -675,8 +764,17 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
                     if el["type"] == "rect":
                         el["corner"] = corner
                 sty = el.get("style")
-                if isinstance(sty, dict) and isinstance(sty.get("stroke"), dict) and                         isinstance(sty["stroke"].get("width"), (int, float)):
-                    sty["stroke"] = {**sty["stroke"], "width": round(float(sty["stroke"]["width"]) * stroke, 2)}
+                if isinstance(sty, dict):
+                    st_spec = sty.get("stroke")
+                    if isinstance(st_spec, dict) and isinstance(st_spec.get("width"), (int, float)):
+                        sty["stroke"] = {**st_spec, "width": round(float(st_spec["width"]) * stroke, 2)}
+                    elif isinstance(st_spec, list):
+                        sty["stroke"] = [
+                            {**s_item, "width": round(float(s_item["width"]) * stroke, 2)}
+                            if isinstance(s_item, dict) and isinstance(s_item.get("width"), (int, float))
+                            else s_item
+                            for s_item in st_spec
+                        ]
             desc.append(f"{corner} corners x{mult:g}, strokes x{stroke:g}")
         if "type" in vary and sizes:
             display, body = _PAIRS[(i + seed) % len(_PAIRS)]

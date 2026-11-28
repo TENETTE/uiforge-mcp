@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -85,12 +86,31 @@ let showIds = false, showGuides = false, rev = 0, dims = [0, 0], zoom = 1;
 let meta = {elements: [], layers: [], states: [], data: {}, animations: []};
 let activeState = '', hiddenLayers = new Set(), liveData = {}, animName = '', animT = 0, playTimer = null;
 
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function numRange(v) {
+  if (v >= 0 && v <= 1 && !Number.isInteger(v)) return {min: 0, max: 1, step: 0.01};
+  const step = Number.isInteger(v) ? 1 : 0.1;
+  if (v < 0) return {min: Math.min(-100, Math.floor(v * 2)), max: Math.max(100, Math.ceil(Math.abs(v) * 2)), step};
+  return {min: 0, max: Math.max(100, Math.ceil(v * 2)), step};
+}
+function stopPlayback() {
+  if (playTimer) { clearInterval(playTimer); playTimer = null; }
+}
+
 async function refreshList(pick) {
   const r = await fetch('/api/state');
   const s = await r.json();
+  const prevCid = cid.value;
   const cur = pick || cid.value || s.active || (s.canvases[0] && s.canvases[0].id) || '';
-  cid.innerHTML = s.canvases.map(c => `<option value="${c.id}">${c.id} (${c.width}x${c.height})</option>`).join('');
+  cid.innerHTML = s.canvases.map(c => `<option value="${esc(c.id)}">${esc(c.id)} (${Number(c.width)||0}x${Number(c.height)||0})</option>`).join('');
   if (cur && s.canvases.some(c => c.id === cur)) cid.value = cur;
+  if (prevCid && prevCid !== cid.value) {
+    stopPlayback(); activeState = ''; hiddenLayers.clear(); liveData = {}; animName = ''; animT = 0; hl.style.display = 'none';
+  }
   const sel = s.canvases.find(c => c.id === cid.value);
   if (sel) { dims = [sel.width, sel.height]; info.textContent = `${sel.width}x${sel.height} · ${sel.elements} elements · rev ${s.rev}`; }
   await loadDetails();
@@ -101,7 +121,11 @@ async function loadDetails() {
   const r = await fetch(`/api/details/${encodeURIComponent(cid.value)}`);
   if (!r.ok) return;
   meta = await r.json();
-  liveData = Object.assign({}, meta.data || {}, liveData);
+  const nextData = Object.assign({}, meta.data || {});
+  for (const k of Object.keys(nextData)) {
+    if (Object.prototype.hasOwnProperty.call(liveData, k)) nextData[k] = liveData[k];
+  }
+  liveData = nextData;
   renderPanels();
 }
 function loadPic() {
@@ -118,7 +142,7 @@ function renderPanels() {
   const lp = panes.layers;
   let lh = '';
   if ((meta.states || []).length) {
-    lh += `<div class="lbl">State</div><select id="st-sel"><option value="">default</option>${meta.states.map(st => `<option value="${st}"${activeState===st?' selected':''}>${st}</option>`).join('')}</select>`;
+    lh += `<div class="lbl">State</div><select id="st-sel"><option value="">default</option>${meta.states.map(st => `<option value="${esc(st)}"${activeState===st?' selected':''}>${esc(st)}</option>`).join('')}</select>`;
   }
   lh += `<div class="lbl">Layers (${(meta.layers || []).length || 1})</div>`;
   if (!(meta.layers || []).length) lh += '<div class="row"><span>base</span><span class="lbl">visible</span></div>';
@@ -126,7 +150,7 @@ function renderPanels() {
     const chk = !hiddenLayers.has(ly.name);
     const p = ly.perspective;
     const pTag = p ? `<span class="lbl" style="color:${Math.abs(Number(p.visor_curve||0))>1e-5?'#f59e0b':'#4ade80'}">${Math.abs(Number(p.visor_curve||0))>1e-5?'3D Visor':'3D CSS'}</span>` : '';
-    lh += `<label class="row"><span>${ly.name} ${pTag}</span><input type="checkbox" data-layer="${ly.name}" ${chk?'checked':''}/></label>`;
+    lh += `<label class="row"><span>${esc(ly.name)} ${pTag}</span><input type="checkbox" data-layer="${esc(ly.name)}" ${chk?'checked':''}/></label>`;
   }
   lp.innerHTML = lh;
   const stSel = lp.querySelector('#st-sel');
@@ -137,24 +161,25 @@ function renderPanels() {
 
   const dp = panes.data;
   const entries = Object.entries(meta.data || {});
-  const confHtml = (meta.conflicts || []).map(cf => `<div class="row" style="border-color:#f59e0b;color:#fde68a;font-size:11px">⚠ ${cf}</div>`).join('');
+  const confHtml = (meta.conflicts || []).map(cf => `<div class="row" style="border-color:#f59e0b;color:#fde68a;font-size:11px">⚠ ${esc(cf)}</div>`).join('');
   if (!entries.length) {
     dp.innerHTML = confHtml + '<div class="empty">No set_binding(data={...}) variables on this canvas yet.</div>';
   } else {
     dp.innerHTML = confHtml + entries.map(([k, v]) => {
       const cur = (k in liveData) ? liveData[k] : v;
-      if (typeof v === 'boolean') return `<label class="row"><span>${k}</span><input type="checkbox" data-dk="${k}" ${cur?'checked':''}/></label>`;
+      if (typeof v === 'boolean') return `<label class="row"><span>${esc(k)}</span><input type="checkbox" data-dk="${esc(k)}" ${cur?'checked':''}/></label>`;
       if (typeof v === 'number') {
-        const mx = Math.max(100, Math.abs(v) * 2);
-        return `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span>${k}</span><span class="val" id="dv-${k}">${cur}</span></div><input type="range" min="0" max="${mx}" step="1" value="${cur}" data-dk="${k}"/></div>`;
+        const rg = numRange(v);
+        return `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span>${esc(k)}</span><span class="val" data-dv="1">${esc(cur)}</span></div><input type="range" min="${rg.min}" max="${rg.max}" step="${rg.step}" value="${cur}" data-dk="${esc(k)}"/></div>`;
       }
-      return `<div class="row" style="flex-direction:column;align-items:stretch"><span class="lbl">${k}</span><input type="text" value="${String(cur).replace(/"/g,'&quot;')}" data-dk="${k}"/></div>`;
+      return `<div class="row" style="flex-direction:column;align-items:stretch"><span class="lbl">${esc(k)}</span><input type="text" value="${esc(cur)}" data-dk="${esc(k)}"/></div>`;
     }).join('');
     dp.querySelectorAll('[data-dk]').forEach(inp => {
       inp.oninput = () => {
         const k = inp.dataset.dk;
         liveData[k] = inp.type === 'checkbox' ? inp.checked : (inp.type === 'range' ? Number(inp.value) : inp.value);
-        const sp = document.getElementById('dv-' + k);
+        const row = inp.closest('.row');
+        const sp = row && row.querySelector('[data-dv]');
         if (sp) sp.textContent = String(liveData[k]);
         loadPic();
       };
@@ -164,19 +189,22 @@ function renderPanels() {
   const ap = panes.anim;
   const anims = meta.animations || [];
   if (!anims.length) {
+    stopPlayback();
+    animName = '';
+    animT = 0;
     ap.innerHTML = '<div class="empty">No animations on this canvas yet.</div>';
   } else {
     const curA = anims.find(a => a.name === animName) || anims[0];
-    ap.innerHTML = `<select id="an-sel"><option value="">(static)</option>${anims.map(a => `<option value="${a.name}"${a.name===animName?' selected':''}>${a.name} (${a.duration}s)</option>`).join('')}</select>` +
-      `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span class="lbl">Timeline</span><span class="val" id="at-v">${animT.toFixed(2)}s</span></div><input id="an-t" type="range" min="0" max="${curA.duration}" step="0.05" value="${animT}"/></div>` +
+    const dur = Number(curA.duration) > 0 ? Number(curA.duration) : 1;
+    ap.innerHTML = `<select id="an-sel"><option value="">(static)</option>${anims.map(a => `<option value="${esc(a.name)}"${a.name===animName?' selected':''}>${esc(a.name)} (${a.duration}s)</option>`).join('')}</select>` +
+      `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span class="lbl">Timeline</span><span class="val" id="at-v">${animT.toFixed(2)}s</span></div><input id="an-t" type="range" min="0" max="${dur}" step="0.05" value="${animT}"/></div>` +
       `<button id="an-play" type="button">${playTimer?'Pause':'Play'}</button>`;
-    ap.querySelector('#an-sel').onchange = e => { animName = e.target.value; animT = 0; renderPanels(); loadPic(); };
+    ap.querySelector('#an-sel').onchange = e => { stopPlayback(); animName = e.target.value; animT = 0; renderPanels(); loadPic(); };
     ap.querySelector('#an-t').oninput = e => { if (!animName && anims[0]) animName = anims[0].name; animT = Number(e.target.value); ap.querySelector('#at-v').textContent = animT.toFixed(2) + 's'; loadPic(); };
     ap.querySelector('#an-play').onclick = () => {
-      if (playTimer) { clearInterval(playTimer); playTimer = null; ap.querySelector('#an-play').textContent = 'Play'; return; }
+      if (playTimer) { stopPlayback(); ap.querySelector('#an-play').textContent = 'Play'; return; }
       if (!animName && anims[0]) animName = anims[0].name;
       ap.querySelector('#an-play').textContent = 'Pause';
-      const dur = curA.duration || 1;
       playTimer = setInterval(() => {
         animT = (animT + 0.1) % dur;
         const sl = ap.querySelector('#an-t'), tv = ap.querySelector('#at-v');
@@ -189,15 +217,16 @@ function renderPanels() {
 }
 function inspectEl(el) {
   const [x, y, w, h] = el.bbox_xywh || [0, 0, 0, 0];
+  const matLabel = el.material ? (typeof el.material === 'string' ? el.material : (el.material.name || 'pbr')) : '';
   panes.inspect.innerHTML =
-    `<div class="row"><span class="lbl">ID</span><span class="val">${el.id}</span></div>` +
-    `<div class="row"><span class="lbl">Type</span><span class="val">${el.type}</span></div>` +
+    `<div class="row"><span class="lbl">ID</span><span class="val">${esc(el.id)}</span></div>` +
+    `<div class="row"><span class="lbl">Type</span><span class="val">${esc(el.type)}</span></div>` +
     `<div class="row"><span class="lbl">BBox</span><span class="val">${x}, ${y} · ${w}×${h}</span></div>` +
-    (el.layer ? `<div class="row"><span class="lbl">Layer</span><span class="val">${el.layer}</span></div>` : '') +
-    (el.group ? `<div class="row"><span class="lbl">Group</span><span class="val">${el.group}</span></div>` : '') +
-    (el.material ? `<div class="row"><span class="lbl">Material</span><span class="val">${typeof el.material==='string'?el.material:(el.material.name||'pbr')}</span></div>` : '') +
-    (el.bind ? `<div class="row"><span class="lbl">Bind</span><span class="val">${el.bind}</span></div>` : '') +
-    (el.note ? `<div class="row"><span class="lbl">Note</span><span class="val">${el.note}</span></div>` : '') +
+    (el.layer ? `<div class="row"><span class="lbl">Layer</span><span class="val">${esc(el.layer)}</span></div>` : '') +
+    (el.group ? `<div class="row"><span class="lbl">Group</span><span class="val">${esc(el.group)}</span></div>` : '') +
+    (matLabel ? `<div class="row"><span class="lbl">Material</span><span class="val">${esc(matLabel)}</span></div>` : '') +
+    (el.bind ? `<div class="row"><span class="lbl">Bind</span><span class="val">${esc(el.bind)}</span></div>` : '') +
+    (el.note ? `<div class="row"><span class="lbl">Note</span><span class="val">${esc(el.note)}</span></div>` : '') +
     `<button id="cp-id" type="button">Copy ID</button>`;
   const cp = document.getElementById('cp-id');
   if (cp) cp.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(el.id); cp.textContent = 'Copied!'; };
@@ -215,7 +244,7 @@ document.querySelectorAll('.tab').forEach(btn => {
     for (const [k, p] of Object.entries(panes)) p.classList.toggle('on', k === btn.dataset.t);
   };
 });
-cid.onchange = () => { activeState = ''; hiddenLayers.clear(); liveData = {}; animName = ''; hl.style.display = 'none'; refreshList(cid.value); };
+cid.onchange = () => { stopPlayback(); activeState = ''; hiddenLayers.clear(); liveData = {}; animName = ''; animT = 0; hl.style.display = 'none'; refreshList(cid.value); };
 bg.onchange = loadPic;
 idsBtn.onclick = () => { showIds = !showIds; idsBtn.classList.toggle('on', showIds); loadPic(); };
 guidesBtn.onclick = () => { showGuides = !showGuides; guidesBtn.classList.toggle('on', showGuides); loadPic(); };
@@ -226,6 +255,7 @@ document.getElementById('zrst').onclick = () => setZoom(1);
 pic.onmousemove = e => {
   if (!dims[0]) return;
   const r = pic.getBoundingClientRect();
+  if (!r.width || !r.height) return;
   const x = Math.round((e.clientX - r.left) / r.width * dims[0]);
   const y = Math.round((e.clientY - r.top) / r.height * dims[1]);
   tip.textContent = `x: ${x}, y: ${y} (canvas ${dims[0]}x${dims[1]})`;
@@ -233,6 +263,7 @@ pic.onmousemove = e => {
 pic.onclick = e => {
   if (!dims[0]) return;
   const r = pic.getBoundingClientRect();
+  if (!r.width || !r.height) return;
   const x = (e.clientX - r.left) / r.width * dims[0];
   const y = (e.clientY - r.top) / r.height * dims[1];
   const els = meta.elements || [];
@@ -244,7 +275,7 @@ pic.onclick = e => {
 const es = new EventSource('/events');
 es.onopen = () => dot.classList.remove('off');
 es.onerror = () => dot.classList.add('off');
-es.onmessage = e => { const d = JSON.parse(e.data); refreshList(d.canvas || cid.value); };
+es.onmessage = e => { try { const d = JSON.parse(e.data); refreshList(d.canvas || cid.value); } catch (_) {} };
 refreshList();
 </script></body></html>
 """
@@ -317,6 +348,7 @@ class LiveStudio:
                 if path == "/api/state":
                     s = studio._get_store()
                     s.on_change(studio.notify)
+                    s.sync_from_disk()
                     items = [{"id": c["id"], "width": c["width"], "height": c["height"],
                               "elements": len(c.get("elements", []))} for c in s.canvases.values()]
                     payload = json.dumps({"rev": s.rev, "active": studio._last_canvas, "canvases": items}).encode("utf-8")
@@ -327,7 +359,7 @@ class LiveStudio:
                     s = studio._get_store()
                     try:
                         from .studio_app import studio_snapshot
-                        snap = studio_snapshot(s, cid, include_image=False)
+                        snap = studio_snapshot(s, cid, include_image=False, strict=True)
                         self._send(200, "application/json", json.dumps(snap).encode("utf-8"))
                     except Exception as exc:
                         self._send(404, "text/plain; charset=utf-8", str(exc).encode("utf-8"))
@@ -345,11 +377,24 @@ class LiveStudio:
                     data_override = None
                     if data_raw:
                         try:
-                            data_override = json.loads(data_raw)
-                        except Exception:
-                            data_override = None
+                            parsed_data = json.loads(data_raw)
+                        except ValueError:
+                            self._send(400, "text/plain; charset=utf-8", b"Invalid JSON in 'data' query parameter")
+                            return
+                        if not isinstance(parsed_data, dict):
+                            self._send(400, "text/plain; charset=utf-8", b"'data' query parameter must be a JSON object")
+                            return
+                        data_override = parsed_data
                     anim_name = qs.get("anim", [""])[0] or None
-                    anim_t = float(qs.get("t", ["0"])[0] or 0.0)
+                    t_raw = qs.get("t", ["0"])[0] or "0"
+                    try:
+                        anim_t = float(t_raw)
+                    except ValueError:
+                        self._send(400, "text/plain; charset=utf-8", b"Invalid numeric 't' query parameter")
+                        return
+                    if not math.isfinite(anim_t):
+                        self._send(400, "text/plain; charset=utf-8", b"'t' query parameter must be finite")
+                        return
                     s = studio._get_store()
                     try:
                         from .core import render_view
@@ -378,6 +423,8 @@ class LiveStudio:
                                 studio._cond.wait(timeout=15.0)
                                 cur = studio._seq
                                 active = studio._last_canvas
+                            if not studio.running:
+                                break
                             if cur != seen:
                                 seen = cur
                                 chunk = f"data: {json.dumps({'seq': cur, 'canvas': active})}\n\n".encode("utf-8")
@@ -402,6 +449,19 @@ class LiveStudio:
     def stop(self) -> dict[str, Any]:
         srv = self._server
         self._server = None
+        try:
+            st = self._get_store()
+            lock = getattr(st, "_lock", None)
+            listeners = getattr(st, "_listeners", None)
+            if isinstance(listeners, list):
+                if lock is not None:
+                    with lock:
+                        if self.notify in listeners:
+                            listeners.remove(self.notify)
+                elif self.notify in listeners:
+                    listeners.remove(self.notify)
+        except Exception:
+            pass
         with self._cond:
             self._cond.notify_all()
         if srv is not None:

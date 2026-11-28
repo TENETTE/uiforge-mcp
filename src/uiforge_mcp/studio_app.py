@@ -120,9 +120,24 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   const panes = {inspect: document.getElementById('p-inspect'), layers: document.getElementById('p-layers'), data: document.getElementById('p-data'), anim: document.getElementById('p-anim')};
 
   let state = {canvases: [], active: null, elements: [], layers: [], states: [], data: {}, animations: []};
-  let showIds = false, showGuides = false, zoom = 1, activeState = null, hiddenLayers = new Set(), liveData = {}, animName = null, animT = 0, playTimer = null;
+  let showIds = false, showGuides = false, zoom = 1, activeState = null, hiddenLayers = new Set(), liveData = {}, animName = null, animT = 0, playTimer = null, renderBusy = false;
   let dims = [0, 0], reqId = 1;
   const pending = new Map();
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function numRange(v) {
+    if (v >= 0 && v <= 1 && !Number.isInteger(v)) return {min: 0, max: 1, step: 0.01};
+    const step = Number.isInteger(v) ? 1 : 0.1;
+    if (v < 0) return {min: Math.min(-100, Math.floor(v * 2)), max: Math.max(100, Math.ceil(Math.abs(v) * 2)), step};
+    return {min: 0, max: Math.max(100, Math.ceil(v * 2)), step};
+  }
+  function stopPlayback() {
+    if (playTimer) { clearInterval(playTimer); playTimer = null; }
+  }
 
   function post(msg) { try { window.parent.postMessage(msg, '*'); } catch (_) {} }
   function rpc(method, params) {
@@ -162,13 +177,20 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 
   function applyState(s) {
     if (!s || !Array.isArray(s.canvases)) return;
+    const prevCanvas = state.active;
     state = s;
     const cur = s.active || cid.value || (s.canvases[0] && s.canvases[0].id) || '';
-    cid.innerHTML = s.canvases.map(c => `<option value="${c.id}">${c.id} (${c.width}x${c.height})</option>`).join('');
+    cid.innerHTML = s.canvases.map(c => `<option value="${esc(c.id)}">${esc(c.id)} (${Number(c.width)||0}x${Number(c.height)||0})</option>`).join('');
     if (cur && s.canvases.some(c => c.id === cur)) cid.value = cur;
     const sel = s.canvases.find(c => c.id === cid.value);
     dims = sel ? [sel.width, sel.height] : [0, 0];
-    liveData = Object.assign({}, s.data || {});
+    const nextData = Object.assign({}, s.data || {});
+    if (prevCanvas && prevCanvas === cid.value) {
+      for (const k of Object.keys(nextData)) {
+        if (Object.prototype.hasOwnProperty.call(liveData, k)) nextData[k] = liveData[k];
+      }
+    }
+    liveData = nextData;
     renderSidePanels();
     if (s.image_data_uri) {
       pic.src = s.image_data_uri;
@@ -190,7 +212,8 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   }
 
   async function renderCanvas() {
-    if (!cid.value) return;
+    if (!cid.value || renderBusy) return;
+    renderBusy = true;
     try {
       const args = {canvas: cid.value, background: bg.value, show_ids: showIds, show_guides: showGuides};
       if (activeState) args.state = activeState;
@@ -205,6 +228,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
         statusEl.textContent = `${cid.value} · ${dims[0]}x${dims[1]} · ${state.elements.length} elements`;
       }
     } catch (_) {}
+    finally { renderBusy = false; }
   }
 
   function renderSidePanels() {
@@ -213,7 +237,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
     const states = state.states || [];
     let lh = '';
     if (states.length) {
-      lh += `<div class="lbl">State Preview</div><select id="st-sel"><option value="">default</option>${states.map(st => `<option value="${st}"${activeState===st?' selected':''}>${st}</option>`).join('')}</select>`;
+      lh += `<div class="lbl">State Preview</div><select id="st-sel"><option value="">default</option>${states.map(st => `<option value="${esc(st)}"${activeState===st?' selected':''}>${esc(st)}</option>`).join('')}</select>`;
     }
     lh += `<div class="lbl" style="margin-top:4px">Layers (${layers.length || 1})</div>`;
     if (!layers.length) {
@@ -223,7 +247,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
         const chk = !hiddenLayers.has(ly.name);
         const p = ly.perspective;
         const pTag = p ? `<span class="lbl" style="color:${Math.abs(Number(p.visor_curve||0))>1e-5?'#f59e0b':'#4ade80'}">${Math.abs(Number(p.visor_curve||0))>1e-5?'3D Visor':'3D CSS'}</span>` : '';
-        lh += `<label class="row"><span>${ly.name} ${pTag}</span><input type="checkbox" data-layer="${ly.name}" ${chk?'checked':''}/></label>`;
+        lh += `<label class="row"><span>${esc(ly.name)} ${pTag}</span><input type="checkbox" data-layer="${esc(ly.name)}" ${chk?'checked':''}/></label>`;
       }
     }
     lPane.innerHTML = lh;
@@ -239,23 +263,24 @@ input[type=range]{width:100%;accent-color:var(--acc)}
     const dPane = panes.data;
     const entries = Object.entries(liveData);
     const conflicts = state.conflicts || [];
-    const confHtml = conflicts.map(cf => `<div class="row" style="border-color:#f59e0b;color:#fde68a;font-size:11px">⚠ ${cf}</div>`).join('');
+    const confHtml = conflicts.map(cf => `<div class="row" style="border-color:#f59e0b;color:#fde68a;font-size:11px">⚠ ${esc(cf)}</div>`).join('');
     if (!entries.length) {
       dPane.innerHTML = confHtml + '<div class="empty">No data bindings yet. Use set_binding(data={...}) or add_progress_bar(bind_value=...) to test live variables here.</div>';
     } else {
       dPane.innerHTML = confHtml + entries.map(([k, v]) => {
-        if (typeof v === 'boolean') return `<label class="row"><span>${k}</span><input type="checkbox" data-dk="${k}" ${v?'checked':''}/></label>`;
+        if (typeof v === 'boolean') return `<label class="row"><span>${esc(k)}</span><input type="checkbox" data-dk="${esc(k)}" ${v?'checked':''}/></label>`;
         if (typeof v === 'number') {
-          const mx = Math.max(100, Math.abs(v) * 2);
-          return `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span>${k}</span><span class="val" id="dv-${k}">${v}</span></div><input type="range" min="0" max="${mx}" step="1" value="${v}" data-dk="${k}"/></div>`;
+          const rg = numRange(v);
+          return `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span>${esc(k)}</span><span class="val" data-dv="1">${esc(v)}</span></div><input type="range" min="${rg.min}" max="${rg.max}" step="${rg.step}" value="${v}" data-dk="${esc(k)}"/></div>`;
         }
-        return `<div class="row" style="flex-direction:column;align-items:stretch"><span class="lbl">${k}</span><input type="text" value="${String(v).replace(/"/g,'&quot;')}" data-dk="${k}"/></div>`;
+        return `<div class="row" style="flex-direction:column;align-items:stretch"><span class="lbl">${esc(k)}</span><input type="text" value="${esc(v)}" data-dk="${esc(k)}"/></div>`;
       }).join('');
       dPane.querySelectorAll('[data-dk]').forEach(inp => {
         inp.oninput = () => {
           const k = inp.dataset.dk;
           liveData[k] = inp.type === 'checkbox' ? inp.checked : (inp.type === 'range' ? Number(inp.value) : inp.value);
-          const sp = document.getElementById('dv-' + k);
+          const row = inp.closest('.row');
+          const sp = row && row.querySelector('[data-dv]');
           if (sp) sp.textContent = String(liveData[k]);
           renderCanvas();
         };
@@ -265,21 +290,25 @@ input[type=range]{width:100%;accent-color:var(--acc)}
     const aPane = panes.anim;
     const anims = state.animations || [];
     if (!anims.length) {
+      stopPlayback();
+      animName = null;
+      animT = 0;
       aPane.innerHTML = '<div class="empty">No animations on this canvas yet.</div>';
     } else {
       const curA = anims.find(a => a.name === animName) || anims[0];
-      animName = curA.name;
-      aPane.innerHTML = `<select id="an-sel">${anims.map(a => `<option value="${a.name}"${a.name===animName?' selected':''}>${a.name} (${a.duration}s)</option>`).join('')}</select>` +
-        `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span class="lbl">Time</span><span class="val" id="at-v">${animT.toFixed(2)}s</span></div><input id="an-t" type="range" min="0" max="${curA.duration}" step="0.05" value="${animT}"/></div>` +
-        `<div style="display:flex;gap:6px"><button id="an-play" type="button" style="flex:1">Play</button><button id="an-rst" type="button">Reset</button></div>`;
-      aPane.querySelector('#an-sel').onchange = e => { animName = e.target.value; animT = 0; renderSidePanels(); renderCanvas(); };
-      aPane.querySelector('#an-t').oninput = e => { animT = Number(e.target.value); aPane.querySelector('#at-v').textContent = animT.toFixed(2) + 's'; renderCanvas(); };
-      aPane.querySelector('#an-rst').onclick = () => { if (playTimer) { clearInterval(playTimer); playTimer = null; } animName = null; animT = 0; renderCanvas(); };
+      const dur = Number(curA.duration) > 0 ? Number(curA.duration) : 1;
+      aPane.innerHTML = `<select id="an-sel"><option value="">(static)</option>${anims.map(a => `<option value="${esc(a.name)}"${a.name===animName?' selected':''}>${esc(a.name)} (${a.duration}s)</option>`).join('')}</select>` +
+        `<div class="row" style="flex-direction:column;align-items:stretch"><div style="display:flex;justify-content:space-between"><span class="lbl">Time</span><span class="val" id="at-v">${animT.toFixed(2)}s</span></div><input id="an-t" type="range" min="0" max="${dur}" step="0.05" value="${animT}"/></div>` +
+        `<div style="display:flex;gap:6px"><button id="an-play" type="button" style="flex:1">${playTimer?'Pause':'Play'}</button><button id="an-rst" type="button">Reset</button></div>`;
+      aPane.querySelector('#an-sel').onchange = e => { stopPlayback(); animName = e.target.value || null; animT = 0; renderSidePanels(); renderCanvas(); };
+      aPane.querySelector('#an-t').oninput = e => { if (!animName) animName = curA.name; animT = Number(e.target.value); aPane.querySelector('#at-v').textContent = animT.toFixed(2) + 's'; renderCanvas(); };
+      aPane.querySelector('#an-rst').onclick = () => { stopPlayback(); animName = null; animT = 0; renderSidePanels(); renderCanvas(); };
       aPane.querySelector('#an-play').onclick = () => {
-        if (playTimer) { clearInterval(playTimer); playTimer = null; aPane.querySelector('#an-play').textContent = 'Play'; return; }
+        if (playTimer) { stopPlayback(); aPane.querySelector('#an-play').textContent = 'Play'; return; }
+        if (!animName) { animName = curA.name; const s = aPane.querySelector('#an-sel'); if (s) s.value = animName; }
         aPane.querySelector('#an-play').textContent = 'Pause';
-        const dur = curA.duration || 1;
         playTimer = setInterval(() => {
+          if (renderBusy) return;
           animT = (animT + 0.1) % dur;
           const sl = aPane.querySelector('#an-t'), tv = aPane.querySelector('#at-v');
           if (sl) sl.value = String(animT);
@@ -293,15 +322,16 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   function inspectElement(el) {
     if (!el) return;
     const [x, y, w, h] = el.bbox_xywh || [0, 0, 0, 0];
+    const matLabel = el.material ? (typeof el.material === 'string' ? el.material : (el.material.name || 'pbr')) : '';
     panes.inspect.innerHTML =
-      `<div class="row"><span class="lbl">ID</span><span class="val">${el.id}</span></div>` +
-      `<div class="row"><span class="lbl">Type</span><span class="val">${el.type}</span></div>` +
+      `<div class="row"><span class="lbl">ID</span><span class="val">${esc(el.id)}</span></div>` +
+      `<div class="row"><span class="lbl">Type</span><span class="val">${esc(el.type)}</span></div>` +
       `<div class="row"><span class="lbl">Box</span><span class="val">${x}, ${y} · ${w}×${h}</span></div>` +
-      (el.layer ? `<div class="row"><span class="lbl">Layer</span><span class="val">${el.layer}</span></div>` : '') +
-      (el.group ? `<div class="row"><span class="lbl">Group</span><span class="val">${el.group}</span></div>` : '') +
-      (el.material ? `<div class="row"><span class="lbl">Material</span><span class="val">${typeof el.material==='string'?el.material:(el.material.name||'pbr')}</span></div>` : '') +
-      (el.bind ? `<div class="row"><span class="lbl">Bind</span><span class="val">${el.bind}</span></div>` : '') +
-      (el.note ? `<div class="row"><span class="lbl">Note</span><span class="val">${el.note}</span></div>` : '');
+      (el.layer ? `<div class="row"><span class="lbl">Layer</span><span class="val">${esc(el.layer)}</span></div>` : '') +
+      (el.group ? `<div class="row"><span class="lbl">Group</span><span class="val">${esc(el.group)}</span></div>` : '') +
+      (matLabel ? `<div class="row"><span class="lbl">Material</span><span class="val">${esc(matLabel)}</span></div>` : '') +
+      (el.bind ? `<div class="row"><span class="lbl">Bind</span><span class="val">${esc(el.bind)}</span></div>` : '') +
+      (el.note ? `<div class="row"><span class="lbl">Note</span><span class="val">${esc(el.note)}</span></div>` : '');
     if (dims[0] && dims[1]) {
       hl.style.display = 'block';
       hl.style.left = (x / dims[0] * 100) + '%';
@@ -317,7 +347,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
       for (const [k, p] of Object.entries(panes)) p.classList.toggle('on', k === btn.dataset.t);
     };
   });
-  cid.onchange = () => { activeState = null; hiddenLayers.clear(); animName = null; hl.style.display = 'none'; refreshState(cid.value); };
+  cid.onchange = () => { stopPlayback(); activeState = null; hiddenLayers.clear(); liveData = {}; animName = null; animT = 0; hl.style.display = 'none'; refreshState(cid.value); };
   bg.onchange = renderCanvas;
   idsBtn.onclick = () => { showIds = !showIds; idsBtn.classList.toggle('on', showIds); renderCanvas(); };
   guidesBtn.onclick = () => { showGuides = !showGuides; guidesBtn.classList.toggle('on', showGuides); renderCanvas(); };
@@ -330,6 +360,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   pic.onmousemove = e => {
     if (!dims[0]) return;
     const r = pic.getBoundingClientRect();
+    if (!r.width || !r.height) return;
     const x = Math.round((e.clientX - r.left) / r.width * dims[0]);
     const y = Math.round((e.clientY - r.top) / r.height * dims[1]);
     coordsEl.textContent = `x: ${x}, y: ${y}`;
@@ -337,6 +368,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   pic.onclick = e => {
     if (!dims[0]) return;
     const r = pic.getBoundingClientRect();
+    if (!r.width || !r.height) return;
     const x = (e.clientX - r.left) / r.width * dims[0];
     const y = (e.clientY - r.top) / r.height * dims[1];
     const els = state.elements || [];
@@ -394,7 +426,7 @@ def studio_snapshot(st, canvas_id: str | None = None, *, background: str = "chec
                     show_ids: bool = False, show_guides: bool = False, state: str | None = None,
                     data: dict[str, Any] | None = None, hide_layers: list[str] | None = None,
                     animation: str | None = None, t: float | None = None,
-                    include_image: bool = True) -> dict[str, Any]:
+                    include_image: bool = True, strict: bool = False) -> dict[str, Any]:
     """Build JSON-serializable studio state + optional inline PNG data URI via shared core.render_view."""
     from .core import image_to_data_uri, render_view
 
@@ -403,9 +435,13 @@ def studio_snapshot(st, canvas_id: str | None = None, *, background: str = "chec
         {"id": c["id"], "width": c["width"], "height": c["height"], "elements": len(c.get("elements", []))}
         for c in st.canvases.values()
     ]
-    cid = canvas_id if (canvas_id and canvas_id in st.canvases) else (canvases_list[0]["id"] if canvases_list else None)
+    if strict and canvas_id:
+        cid = st.get(canvas_id)["id"]
+    else:
+        cid = canvas_id if (canvas_id and canvas_id in st.canvases) else (canvases_list[0]["id"] if canvases_list else None)
     if cid is None:
-        return {"canvases": [], "active": None, "elements": [], "layers": [], "states": [], "data": {}, "animations": []}
+        return {"canvases": [], "active": None, "elements": [], "layers": [], "states": [],
+                "data": {}, "conflicts": [], "animations": []}
 
     view, base_c, el_rows = render_view(
         st, cid, background=background, show_ids=show_ids, show_guides=show_guides,

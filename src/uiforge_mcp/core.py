@@ -11,6 +11,8 @@ import base64
 import collections
 import io
 import logging
+import math
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -76,12 +78,20 @@ class ActivityLog:
 activity_log = ActivityLog()
 
 
-def canvas_element_rows(st, canvas: dict[str, Any], language: str | None = None) -> list[dict[str, Any]]:
+def canvas_element_rows(st, canvas: dict[str, Any], language: str | None = None,
+                        state: str | None = None, include_hidden_layers: bool = True) -> list[dict[str, Any]]:
     """Compute element metadata & bounding boxes without rasterising any pixels (used by /api/canvas & render_view)."""
-    r1 = st.renderer(canvas, 1.0, language=language)
+    r1 = st.renderer(canvas, 1.0, state=state, language=language)
+    hidden_layers = (
+        set()
+        if include_hidden_layers
+        else {ly.get("name") for ly in (r1.canvas.get("layers") or []) if not ly.get("visible", True)}
+    )
     el_rows: list[dict[str, Any]] = []
-    for el in canvas.get("elements", []):
+    for el in r1.canvas.get("elements", []):
         if not el.get("visible", True):
+            continue
+        if hidden_layers and el.get("layer") in hidden_layers:
             continue
         try:
             x0, y0, x1, y1 = r1.element_box(el)
@@ -114,17 +124,20 @@ def render_view(st, canvas_id: str, *, background: str = "checker",
     """
     from .animation import apply_animation
     from .binding import apply_bindings
-    from .render import apply_state, backdrop
+    from .render import backdrop
     from .viewing import SIMULATIONS, draw_guides, simulate as sim_vision
 
     base_c = st.get(canvas_id)
     c = base_c
-    if state and state in (c.get("states") or {}):
-        c = apply_state(c, state)
     if data:
+        if not isinstance(data, dict):
+            raise ValueError("data override must be an object")
         c = apply_bindings(c, data)
     if animation and animation in (c.get("animations") or {}):
-        c = apply_animation(c, c["animations"][animation], float(t or 0.0))
+        t_val = float(0.0 if t is None else t)
+        if not math.isfinite(t_val):
+            raise ValueError("animation time t must be a finite number")
+        c, _ = apply_animation(c, c["animations"][animation], t_val, st.theme.get("colors", {}))
     if hide_layers:
         hidden = set(hide_layers)
         c = dict(c, layers=[
@@ -132,10 +145,11 @@ def render_view(st, canvas_id: str, *, background: str = "checker",
             for ly in (c.get("layers") or [])
         ])
 
-    el_rows = canvas_element_rows(st, c, language=language)
+    eff_state = state if (state and state in (c.get("states") or {})) else None
+    el_rows = canvas_element_rows(st, c, language=language, state=eff_state, include_hidden_layers=False)
 
     scale = min(1.0, float(max_dim) / max(1, c["width"], c["height"]))
-    r = st.renderer(c, scale, language=language)
+    r = st.renderer(c, scale, state=eff_state, language=language)
     img = r.render()
     view = PILImage.alpha_composite(backdrop(img.size, background, st.theme.get("colors", {})), img)
     if simulate and simulate.lower() in SIMULATIONS:
@@ -148,16 +162,19 @@ def render_view(st, canvas_id: str, *, background: str = "checker",
         draw = ImageDraw.Draw(view)
         font = _label_font(12)
         palette = ["#ff4d6d", "#4dd2ff", "#ffd24d", "#7dff7a", "#d59bff", "#ff9d4d"]
+        hidden_ly = {ly.get("name") for ly in (r.canvas.get("layers") or []) if not ly.get("visible", True)}
         for i, el in enumerate(r.canvas["elements"]):
-            if not el.get("visible", True):
+            if not el.get("visible", True) or (hidden_ly and el.get("layer") in hidden_ly):
                 continue
             try:
                 x0, y0, x1, y1 = r.element_box(el)
             except ValueError:
                 continue
             col = palette[i % len(palette)]
-            draw.rectangle([x0 * scale, y0 * scale, x1 * scale, y1 * scale], outline=col, width=1)
-            draw.text((x0 * scale + 2, y0 * scale + 2), el["id"], fill=col, font=font)
+            rx0, ry0 = x0 * scale, y0 * scale
+            rx1, ry1 = max(rx0, x1 * scale), max(ry0, y1 * scale)
+            draw.rectangle([rx0, ry0, rx1, ry1], outline=col, width=1)
+            draw.text((rx0 + 2, ry0 + 2), el["id"], fill=col, font=font)
     return view, base_c, el_rows
 
 
@@ -205,16 +222,19 @@ def invoke_operation(name: str, args: dict[str, Any] | None = None, source: str 
 
 def _normalize_result(raw: Any) -> Any:
     """Turn MCP tool return values (dict, Image, list of [json, Image]) into JSON-friendly objects."""
-    if isinstance(raw, (dict, int, float, bool)) or raw is None:
+    if isinstance(raw, (int, float, bool)) or raw is None:
         return raw
     if isinstance(raw, str):
         return raw
+    if isinstance(raw, Path):
+        return str(raw)
     if hasattr(raw, "data") and isinstance(getattr(raw, "data", None), (bytes, bytearray)):
         fmt = getattr(raw, "format", "png") or "png"
         return {"image_data_uri": f"data:image/{fmt};base64," + base64.b64encode(bytes(raw.data)).decode("ascii")}
-    if isinstance(raw, list):
-        items = [_normalize_result(item) for item in raw]
-        return items
+    if isinstance(raw, dict):
+        return {str(k): _normalize_result(v) for k, v in raw.items()}
+    if isinstance(raw, (list, tuple)):
+        return [_normalize_result(item) for item in raw]
     return str(raw)
 
 
@@ -241,7 +261,8 @@ def list_operations() -> list[dict[str, Any]]:
         "animation": ("create_animation", "set_keyframes", "delete_keyframes", "get_animations",
                       "delete_animation", "preview_animation", "export_animation"),
         "inspect": ("preview", "preview_resolutions", "preview_nine_slice", "contact_sheet",
-                    "review_canvas", "qa_screen", "inspect_pixels", "view_image", "guide"),
+                    "review_canvas", "qa_screen", "inspect_pixels", "view_image", "guide",
+                    "live_preview", "open_studio"),
         "export": ("export_png", "export_svg", "export_pdf", "export_web", "export_react",
                    "export_asset", "export_pbr_maps", "export_layers", "export_psd", "export_atlas",
                    "export_bitmap_font", "export_spec", "export_theme", "export_prototype",

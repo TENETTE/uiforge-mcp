@@ -3,6 +3,7 @@ Nothing here ends up in exported files."""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -32,9 +33,9 @@ def simulate(img: Image.Image, mode: str) -> Image.Image:
         lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
         if mode == "grayscale":
             y = lin @ np.array([0.2126, 0.7152, 0.0722])
-            lin = np.repeat(y[..., None], 3, axis=-1)
+            lin = np.clip(np.repeat(y[..., None], 3, axis=-1), 0.0, 1.0)
         else:
-            lin = np.clip(lin @ _CVD[mode].T, 0, 1)
+            lin = np.clip(lin @ _CVD[mode].T, 0.0, 1.0)
         out = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
     rgba[..., :3] = np.clip(out, 0, 1) * 255.0
     return Image.fromarray((rgba + 0.5).astype(np.uint8), "RGBA")
@@ -42,11 +43,17 @@ def simulate(img: Image.Image, mode: str) -> Image.Image:
 
 def image_backdrop(path: str, size: tuple[int, int]) -> Image.Image | None:
     """A file path used as preview background: cover-fitted (e.g. a gameplay screenshot)."""
+    w, h = int(size[0]), int(size[1])
+    if w <= 0 or h <= 0:
+        return None
     p = Path(path).expanduser()
     if not p.is_file():
         return None
-    src = Image.open(p).convert("RGBA")
-    w, h = size
+    try:
+        with Image.open(p) as im:
+            src = im.convert("RGBA")
+    except OSError:
+        return None
     ratio = max(w / src.width, h / src.height)
     rs = src.resize((max(1, round(src.width * ratio)), max(1, round(src.height * ratio))), Image.LANCZOS)
     left, top = (rs.width - w) // 2, (rs.height - h) // 2
@@ -67,6 +74,11 @@ def draw_guides(view: Image.Image, guides: list[str], canvas: dict, scale: float
     def Y(v: float) -> float:
         return (v - oy) * scale
 
+    def rect(x0: float, y0: float, x1: float, y1: float, **kw) -> None:
+        rx0, ry0 = X(x0), Y(y0)
+        rx1, ry1 = max(rx0, X(x1) - 1), max(ry0, Y(y1) - 1)
+        d.rectangle([rx0, ry0, rx1, ry1], **kw)
+
     for raw in guides:
         g = str(raw).lower().strip()
         name, _, arg = g.partition(":")
@@ -76,18 +88,27 @@ def draw_guides(view: Image.Image, guides: list[str], canvas: dict, scale: float
                 notes.append("no safe_area on this canvas (set a device preset or update_canvas(safe_area=...)); "
                              "showing 5% title-safe instead")
                 ins = [W * 0.05, H * 0.05, W * 0.05, H * 0.05]
-            l, t, r, b = (float(v) for v in ins)
+            if len(ins) != 4:
+                raise ValueError("safe_area must be [left, top, right, bottom]")
+            l, t, r, b = (max(0.0, float(v)) for v in ins)
             col = (255, 80, 80, 70)
-            for box in ((0, 0, W, t), (0, H - b, W, H), (0, 0, l, H), (W - r, 0, W, H)):
+            for box in ((0, 0, W, min(H, t)), (0, max(0.0, H - b), W, H),
+                        (0, 0, min(W, l), H), (max(0.0, W - r), 0, W, H)):
                 if box[2] > box[0] and box[3] > box[1]:
-                    d.rectangle([X(box[0]), Y(box[1]), X(box[2]) - 1, Y(box[3]) - 1], fill=col)
-            d.rectangle([X(l), Y(t), X(W - r) - 1, Y(H - b) - 1], outline=(255, 80, 80, 220), width=2)
+                    rect(box[0], box[1], box[2], box[3], fill=col)
+            if W - r > l and H - b > t:
+                rect(l, t, W - r, H - b, outline=(255, 80, 80, 220), width=2)
         elif name == "tv":
             for frac, col in ((0.05, (255, 200, 0, 200)), (0.035, (0, 200, 255, 160))):
-                d.rectangle([X(W * frac), Y(H * frac), X(W * (1 - frac)) - 1, Y(H * (1 - frac)) - 1], outline=col, width=1)
+                rect(W * frac, H * frac, W * (1 - frac), H * (1 - frac), outline=col, width=1)
             notes.append("tv: yellow = 90% title-safe, blue = 93% action-safe")
         elif name == "grid":
-            step = float(arg or 8)
+            try:
+                step = float(arg or 8)
+            except ValueError as exc:
+                raise ValueError("grid step must be a positive number (e.g. 'grid:8')") from exc
+            if not math.isfinite(step) or step <= 0:
+                raise ValueError("grid step must be a positive number (e.g. 'grid:8')")
             if step * scale < 4:
                 notes.append(f"grid {step:g} too dense at this zoom; skipped")
                 continue
@@ -100,13 +121,19 @@ def draw_guides(view: Image.Image, guides: list[str], canvas: dict, scale: float
                 d.line([(X(0), Y(v)), (X(W), Y(v))], fill=(255, 255, 255, 28))
                 v += step
         elif name == "columns":
-            n = int(arg or 12)
+            try:
+                n = int(arg or 12)
+            except ValueError as exc:
+                raise ValueError("columns count must be an integer between 1 and 64 (e.g. 'columns:12')") from exc
+            if n < 1 or n > 64:
+                raise ValueError("columns count must be an integer between 1 and 64 (e.g. 'columns:12')")
             margin = W * 0.04
             gutter = W * 0.015
             cw = (W - 2 * margin - gutter * (n - 1)) / n
-            for i in range(n):
-                x0 = margin + i * (cw + gutter)
-                d.rectangle([X(x0), Y(0), X(x0 + cw) - 1, Y(H)], fill=(255, 60, 120, 30))
+            if cw > 0:
+                for i in range(n):
+                    x0 = margin + i * (cw + gutter)
+                    rect(x0, 0, x0 + cw, H, fill=(255, 60, 120, 30))
             notes.append(f"columns: {n} columns, 4% margins, 1.5% gutters")
         elif name == "thirds":
             for f in (1 / 3, 2 / 3):

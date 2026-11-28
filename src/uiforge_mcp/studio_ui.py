@@ -10,7 +10,9 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,10 +40,16 @@ _MATERIAL_GROUPS: dict[str, list[str]] = {
 }
 
 
+class _PayloadTooLarge(ValueError):
+    pass
+
+
 def _render_material_swatch(mat_name: str, st) -> bytes:
     """Render and cache a genuine 72x72 Cook-Torrance PBR preview tile for the Material Forge gallery."""
+    env_sig = json.dumps(st.theme.get("environment") or {}, sort_keys=True, separators=(",", ":"))
+    cache_key = f"{mat_name}|{env_sig}"
     with _SWATCH_LOCK:
-        cached = _SWATCH_CACHE.get(mat_name)
+        cached = _SWATCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
     from .render import Renderer
@@ -66,8 +74,22 @@ def _render_material_swatch(mat_name: str, st) -> bytes:
     img.convert("RGB").save(buf, format="PNG", optimize=True)
     blob = buf.getvalue()
     with _SWATCH_LOCK:
-        _SWATCH_CACHE[mat_name] = blob
+        _SWATCH_CACHE[cache_key] = blob
     return blob
+
+
+def _canvas_conflicts(c: dict[str, Any]) -> list[str]:
+    bound_props = {
+        (b.get("target"), "opacity" if b.get("property") == "style.opacity" else b.get("property"))
+        for b in (c.get("bindings") or [])
+    }
+    conflicts: list[str] = []
+    for aname, anim in (c.get("animations") or {}).items():
+        for tr in anim.get("tracks") or []:
+            tp = "opacity" if tr.get("property") == "style.opacity" else tr.get("property")
+            if (tr.get("target"), tp) in bound_props:
+                conflicts.append(f"{tr.get('target')}.{tp} has both set_binding & anim '{aname}' (binding wins)")
+    return conflicts
 
 
 def _find_chromium_app_browser() -> str | None:
@@ -194,11 +216,22 @@ class StudioServer:
                            json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
             def _read_json(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                if length <= 0 or length > 25_000_000:
+                raw_len = self.headers.get("Content-Length", "0") or "0"
+                try:
+                    length = int(raw_len)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid Content-Length: {raw_len!r}") from exc
+                if length < 0:
+                    raise ValueError("Content-Length cannot be negative")
+                if length > 25_000_000:
+                    raise _PayloadTooLarge("Request payload exceeds 25MB limit")
+                if length == 0:
                     return {}
                 raw = self.rfile.read(length)
-                return json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("JSON body must be an object")
+                return parsed
 
             def do_GET(self):
                 parsed = urlparse(self.path)
@@ -296,6 +329,7 @@ class StudioServer:
                             "states": sorted((c.get("states") or {}).keys()),
                             "data": dict(c.get("data") or {}),
                             "bindings": list(c.get("bindings") or []),
+                            "conflicts": _canvas_conflicts(c),
                             "animations": [{"name": k, "duration": float(v.get("duration", 1.0)),
                                             "loop": bool(v.get("loop")), "tracks": len(v.get("tracks") or [])}
                                            for k, v in sorted((c.get("animations") or {}).items())],
@@ -320,11 +354,24 @@ class StudioServer:
                     data_override = None
                     if data_raw:
                         try:
-                            data_override = json.loads(data_raw)
+                            parsed_data = json.loads(data_raw)
                         except ValueError:
-                            data_override = None
+                            self._send(400, "text/plain; charset=utf-8", b"Invalid JSON in 'data' query parameter")
+                            return
+                        if not isinstance(parsed_data, dict):
+                            self._send(400, "text/plain; charset=utf-8", b"'data' query parameter must be a JSON object")
+                            return
+                        data_override = parsed_data
                     anim_name = qs.get("anim", [""])[0] or None
-                    anim_t = float(qs.get("t", ["0"])[0] or 0.0)
+                    t_raw = qs.get("t", ["0"])[0] or "0"
+                    try:
+                        anim_t = float(t_raw)
+                    except ValueError:
+                        self._send(400, "text/plain; charset=utf-8", b"Invalid numeric 't' query parameter")
+                        return
+                    if not math.isfinite(anim_t):
+                        self._send(400, "text/plain; charset=utf-8", b"'t' query parameter must be finite")
+                        return
                     sim_mode = qs.get("sim", [""])[0] or None
                     lang_mode = qs.get("lang", [""])[0] or None
                     s = studio._get_store()
@@ -352,7 +399,10 @@ class StudioServer:
                         return
                     try:
                         if is_custom:
-                            _SWATCH_CACHE.pop(mname, None)
+                            prefix = f"{mname}|"
+                            with _SWATCH_LOCK:
+                                for k in [k for k in _SWATCH_CACHE if k.startswith(prefix) or k == mname]:
+                                    _SWATCH_CACHE.pop(k, None)
                         blob = _render_material_swatch(mname, s)
                         self._send(200, "image/png", blob, cache=("no-store" if is_custom else "public, max-age=3600"))
                     except Exception as exc:
@@ -415,6 +465,8 @@ class StudioServer:
                                 studio._cond.wait(timeout=12.0)
                                 cur = studio._seq
                                 active = studio._last_canvas
+                            if not studio.running:
+                                break
                             if cur != seen:
                                 seen = cur
                                 chunk = f"data: {json.dumps({'seq': cur, 'canvas': active})}\n\n".encode("utf-8")
@@ -433,6 +485,9 @@ class StudioServer:
                 path = parsed.path
                 try:
                     body = self._read_json()
+                except _PayloadTooLarge as exc:
+                    self._send_json(413, {"ok": False, "error": str(exc)})
+                    return
                 except Exception as exc:
                     self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
                     return
@@ -445,22 +500,36 @@ class StudioServer:
                     return
 
                 if path == "/api/import_screenshot_upload":
-                    b64 = str(body.get("image_base64") or "")
+                    b64 = str(body.get("image_base64") or "").strip()
                     fname = str(body.get("filename") or "screenshot.png")
                     cname = body.get("canvas") or None
                     if "," in b64:
-                        b64 = b64.split(",", 1)[1]
+                        b64 = b64.split(",", 1)[1].strip()
+                    if not b64:
+                        self._send_json(400, {"ok": False, "error": "image_base64 is required"})
+                        return
+                    dst: Path | None = None
                     try:
-                        raw = base64.b64decode(b64)
+                        raw = base64.b64decode(b64, validate=True)
+                        if not raw:
+                            raise ValueError("Uploaded image is empty")
                         s = studio._get_store()
                         up_dir = s.workspace / "imports"
                         up_dir.mkdir(parents=True, exist_ok=True)
-                        safe_name = Path(fname).name or "screenshot.png"
-                        dst = up_dir / f"{int(time.time())}_{safe_name}"
+                        raw_p = Path(fname)
+                        ext = raw_p.suffix.lower()
+                        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                            ext = ".png"
+                        stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_p.stem).strip("_-") or "screenshot"
+                        dst = up_dir / f"{int(time.time())}_{stem}{ext}"
                         dst.write_bytes(raw)
                         res = core.invoke_operation("import_screenshot", {"path": str(dst), "canvas": cname}, source="ui")
+                        if not res["ok"] and dst.is_file():
+                            dst.unlink(missing_ok=True)
                         self._send_json(200 if res["ok"] else 400, res)
                     except Exception as exc:
+                        if dst is not None and dst.is_file():
+                            dst.unlink(missing_ok=True)
                         self._send_json(400, {"ok": False, "error": str(exc)})
                     return
 
@@ -504,6 +573,19 @@ class StudioServer:
         self._stop_evt.set()
         srv_http = self._server
         self._server = None
+        try:
+            st = self._get_store()
+            lock = getattr(st, "_lock", None)
+            listeners = getattr(st, "_listeners", None)
+            if isinstance(listeners, list):
+                if lock is not None:
+                    with lock:
+                        if self.notify in listeners:
+                            listeners.remove(self.notify)
+                elif self.notify in listeners:
+                    listeners.remove(self.notify)
+        except Exception:
+            pass
         with self._cond:
             self._cond.notify_all()
         if srv_http is not None:

@@ -33,6 +33,7 @@ def _color_dist(a: np.ndarray, b: np.ndarray) -> float:
 
 def _extract_palette(rgb: np.ndarray, k: int = 6) -> tuple[str, list[str]]:
     """Return (background_hex, sorted_palette_hexes) using border sampling + OpenCV k-means."""
+    k = max(1, int(k))
     h, w = rgb.shape[:2]
     border = np.concatenate([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]], axis=0)
     bg_rgb = np.median(border, axis=0)
@@ -70,6 +71,8 @@ def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
 
 def _estimate_fill_and_stroke(patch: np.ndarray) -> tuple[Any, dict | None]:
     """Inspect a cropped region to classify solid vs linear gradient fill and optional border stroke."""
+    if patch.size == 0:
+        return "#1e293b", None
     ph, pw = patch.shape[:2]
     if ph < 8 or pw < 8:
         return _rgb_hex(np.median(patch.reshape(-1, 3), axis=0)), None
@@ -154,7 +157,10 @@ def _run_ocr(rgb: np.ndarray, mode: str = "auto") -> tuple[list[dict[str, Any]],
         lines: dict[tuple[int, int, int], list[tuple[int, int, int, int, str]]] = {}
         for i, raw in enumerate(data.get("text", [])):
             t = str(raw).strip()
-            conf = float(data["conf"][i]) if str(data["conf"][i]).lstrip("-").isdigit() else -1.0
+            try:
+                conf = float(data["conf"][i])
+            except (TypeError, ValueError):
+                conf = -1.0
             if not t or conf < 40:
                 continue
             key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
@@ -294,7 +300,17 @@ def _bind_palette_tokens(shapes: list[dict[str, Any]], texts: list[dict[str, Any
         st = s.get("style")
         if isinstance(st, dict):
             if "fill" in st:
-                st["fill"] = match(st["fill"])
+                fv = st["fill"]
+                if isinstance(fv, dict) and isinstance(fv.get("stops"), list):
+                    new_stops = []
+                    for stop in fv["stops"]:
+                        if isinstance(stop, (list, tuple)) and len(stop) >= 2:
+                            new_stops.append([stop[0], match(stop[1]), *stop[2:]])
+                        else:
+                            new_stops.append(match(stop))
+                    fv["stops"] = new_stops
+                else:
+                    st["fill"] = match(fv)
             if isinstance(st.get("stroke"), dict) and "color" in st["stroke"]:
                 st["stroke"]["color"] = match(st["stroke"]["color"])
     for t in texts:
@@ -310,7 +326,12 @@ def analyze_screenshot(path: str | Path, max_width: int = 1280, max_elements: in
     p = Path(path).expanduser()
     if not p.is_file():
         raise ValueError(f"screenshot file not found: {p}")
-    pil = Image.open(p).convert("RGB")
+    try:
+        with Image.open(p) as im:
+            pil = im.convert("RGB")
+    except Exception as exc:
+        raise ValueError(f"could not open screenshot {p.name}: {exc}") from exc
+    max_elements = max(1, int(max_elements))
     orig_w, orig_h = pil.size
     if orig_w > max_width and max_width >= 160:
         scale = max_width / float(orig_w)

@@ -462,7 +462,8 @@
       <div class="modal-body">
         <div class="sc-grid">
           <div class="sc-row"><span>Command Palette</span><kbd>Ctrl K</kbd></div>
-          <div class="sc-row"><span>Undo / Redo</span><span><kbd>Ctrl Z</kbd> / <kbd>Ctrl Y</kbd></span></div>
+          <div class="sc-row"><span>New Canvas</span><kbd>N</kbd></div>
+          <div class="sc-row"><span>Undo / Redo</span><span><kbd>Ctrl Z</kbd> / <kbd>Ctrl Shift Z</kbd></span></div>
           <div class="sc-row"><span>Duplicate Selected</span><kbd>Ctrl D</kbd></div>
           <div class="sc-row"><span>Delete Selected</span><kbd>Del</kbd></div>
           <div class="sc-row"><span>Nudge 1px / 10px</span><span><kbd>Arrows</kbd> / <kbd>Shift + Arrows</kbd></span></div>
@@ -545,8 +546,9 @@
             </div>
           </div>
           <div id="exp-files" class="chip-grid"></div>
+          <img id="exp-img" class="diff-img exp-img" alt="Exported asset preview" hidden />
           <pre id="exp-code" class="code-view" hidden></pre>
-          <iframe id="exp-iframe" class="html-preview" title="Exported HTML preview" hidden></iframe>
+          <iframe id="exp-iframe" class="html-preview" title="Exported HTML preview" sandbox="allow-scripts allow-same-origin" hidden></iframe>
         </div>
       </div>
     </div>
