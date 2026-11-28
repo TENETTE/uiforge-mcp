@@ -179,6 +179,23 @@ return UiForge
 '''
 
 
+_LUAU_KEYWORDS = {
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
+    "if", "in", "local", "nil", "not", "or", "repeat", "return", "then",
+    "true", "until", "while",
+}
+
+
+def _luau_str(value: str) -> str:
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+
+
 def roblox_module(manifest: dict) -> str:
     lines = [ROBLOX_MODULE_HEAD]
     for name in sorted(manifest.get("assets", {})):
@@ -186,25 +203,32 @@ def roblox_module(manifest: dict) -> str:
         files = entry.get("files") or []
         if not files:
             continue
-        item = files[0]
+        item = next((f for f in files if f.get("scale", 1) == 1), files[0])
         rb = item.get("roblox", {})
         w, h = rb.get("imageSize", [item.get("width", 0), item.get("height", 0)])
         asset_id = str(entry.get("roblox_id") or "0")
         if asset_id.isdigit():
             asset_id = "rbxassetid://" + asset_id
-        fields = [f'id = "{asset_id}"', f"size = Vector2.new({w}, {h})"]
+        fields = [f'id = "{_luau_str(asset_id)}"', f"size = Vector2.new({w}, {h})"]
         if rb.get("SliceCenter"):
             a, b, c, d = rb["SliceCenter"]
             fields.append(f"slice = Rect.new({a}, {b}, {c}, {d})")
             fields.append(f"sliceScale = {rb.get('SliceScale', 1)}")
         for sname in ("hover", "pressed"):
             if (entry.get("states") or {}).get(sname):
-                fields.append(f'{sname} = "{entry["states"][sname]}"')
+                fields.append(f'{sname} = "{_luau_str(str(entry["states"][sname]))}"')
         frame = entry.get("atlas_frame")
         if frame:
             fields.append(f"rectOffset = Vector2.new({frame['x']}, {frame['y']})")
             fields.append(f"rectSize = Vector2.new({frame['w']}, {frame['h']})")
-        key = name if name.replace("_", "a").isalnum() and not name[0].isdigit() else f'["{name}"]'
+        is_ident = (
+            bool(name)
+            and name.replace("_", "a").isascii()
+            and name.replace("_", "a").isalnum()
+            and not name[0].isdigit()
+            and name not in _LUAU_KEYWORDS
+        )
+        key = name if is_ident else f'["{_luau_str(name)}"]'
         lines.append(f"\t{key} = {{ " + ", ".join(fields) + " },\n")
     lines.append(ROBLOX_MODULE_TAIL)
     return "".join(lines)
@@ -220,9 +244,10 @@ def godot_styleboxes(manifest: dict, res_dir: str) -> dict[str, str]:
         if not first or not first.get("nine_slice"):
             continue
         b = first["nine_slice"]
+        rel_file = str(first["file"]).replace("\\", "/").lstrip("/")
         out[f"{name}.stylebox.tres"] = (
             '[gd_resource type="StyleBoxTexture" load_steps=2 format=3]\n\n'
-            f'[ext_resource type="Texture2D" path="{res_dir}/{first["file"]}" id="1_tex"]\n\n'
+            f'[ext_resource type="Texture2D" path="{res_dir}/{rel_file}" id="1_tex"]\n\n'
             "[resource]\n"
             'texture = ExtResource("1_tex")\n'
             f"texture_margin_left = {float(b['left'])}\n"

@@ -14,6 +14,8 @@ ROBLOX_MAX = 1024
 
 def trim(img: Image.Image, padding: int = 0) -> tuple[Image.Image, tuple[int, int]]:
     """Crop transparent margins. Returns (image, (offset_x, offset_y))."""
+    if "A" not in img.getbands():
+        return img, (0, 0)
     box = img.getchannel("A").getbbox()
     if box is None:
         return img, (0, 0)
@@ -97,7 +99,8 @@ def scale_borders(borders: dict, factor: float) -> dict:
 
 def engine_metadata(engine: str, size: tuple[int, int], borders: dict | None, scale: float) -> dict:
     """Engine-ready numbers for one exported image."""
-    w, h = size
+    w, h = max(1, int(size[0])), max(1, int(size[1]))
+    scale = max(1e-6, float(scale))
     meta: dict = {}
     if engine in ("unity", "generic"):
         meta["unity"] = {
@@ -165,32 +168,47 @@ def pack_atlas(images: list[tuple[str, Image.Image]], padding: int = 2, max_size
     order = sorted(images, key=lambda it: (-it[1].height, -it[1].width))
     total_area = sum((im.width + padding) * (im.height + padding) for _, im in order)
     widest = max(im.width for _, im in order) + padding * 2
-    width = max(widest, int(np.ceil(np.sqrt(total_area) * 1.1)))
-    if power_of_two:
-        width = 1 << int(np.ceil(np.log2(width)))
-    width = min(width, max_size)
     if widest > max_size:
         raise ValueError(f"An image is wider than max_size={max_size}")
-    frames: dict = {}
-    x = y = padding
-    shelf_h = 0
-    for name, im in order:
-        if x + im.width + padding > width:
-            x = padding
-            y += shelf_h + padding
-            shelf_h = 0
-        frames[name] = {"x": x, "y": y, "w": im.width, "h": im.height}
-        x += im.width + padding
-        shelf_h = max(shelf_h, im.height)
-    height = y + shelf_h + padding
+    init_w = max(widest, int(np.ceil(np.sqrt(max(1, total_area)) * 1.1)))
     if power_of_two:
-        height = 1 << int(np.ceil(np.log2(height)))
+        max_pow2 = 1 << int(np.floor(np.log2(max(1, max_size))))
+        init_w = min(1 << int(np.ceil(np.log2(max(1, init_w)))), max_pow2)
+        if init_w < widest:
+            init_w = min(max_size, 1 << int(np.ceil(np.log2(max(1, widest)))))
+        max_w = max_pow2 if max_pow2 >= widest else max_size
+    else:
+        init_w = min(init_w, max_size)
+        max_w = max_size
+
+    def _layout(target_w: int) -> tuple[int, dict]:
+        fmap: dict = {}
+        x = y = padding
+        shelf_h = 0
+        for name, im in order:
+            if x + im.width + padding > target_w:
+                x = padding
+                y += shelf_h + padding
+                shelf_h = 0
+            fmap[name] = {"x": x, "y": y, "w": im.width, "h": im.height}
+            x += im.width + padding
+            shelf_h = max(shelf_h, im.height)
+        h = y + shelf_h + padding
+        if power_of_two:
+            h = 1 << int(np.ceil(np.log2(max(1, h))))
+        return h, fmap
+
+    width = init_w
+    height, frames = _layout(width)
+    if height > max_size and width < max_w:
+        width = max_w
+        height, frames = _layout(width)
     if height > max_size:
         raise ValueError(f"Atlas would be {width}x{height}, larger than max_size={max_size}. Use a smaller scale or fewer images.")
     atlas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     for name, im in order:
         f = frames[name]
-        atlas.paste(im, (f["x"], f["y"]))
+        atlas.paste(im.convert("RGBA") if im.mode != "RGBA" else im, (f["x"], f["y"]))
     return atlas, frames
 
 
@@ -217,10 +235,14 @@ def update_manifest(out_dir: Path, name: str, entry: dict) -> Path:
 def nine_slice_stretch(img: Image.Image, borders: dict, width: int, height: int) -> Image.Image:
     """Draw ``img`` at width x height the way an engine 9-slices it: corners kept, edges and centre stretched."""
     w, h = img.size
-    l, t, r, b = (int(borders[k]) for k in ("left", "top", "right", "bottom"))
-    l, r = min(l, width // 2), min(r, width - min(l, width // 2))
-    t, b = min(t, height // 2), min(b, height - min(t, height // 2))
-    out = Image.new("RGBA", (max(1, width), max(1, height)), (0, 0, 0, 0))
+    width, height = max(1, int(width)), max(1, int(height))
+    l, t, r, b = (max(0, int(borders[k])) for k in ("left", "top", "right", "bottom"))
+    lim_w, lim_h = min(w, width), min(h, height)
+    l = min(l, lim_w // 2)
+    r = min(r, lim_w - l)
+    t = min(t, lim_h // 2)
+    b = min(b, lim_h - t)
+    out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     xs_src = [0, l, w - r, w]
     ys_src = [0, t, h - b, h]
     xs_dst = [0, l, width - r, width]

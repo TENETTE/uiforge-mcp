@@ -26,7 +26,13 @@ _TEXT_KEYS = _VECTOR_KEYS | {"font", "weight", "size", "letter_spacing", "line_h
 
 
 def _num(v: float) -> str:
-    return f"{v:.3f}".rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+    fv = float(v)
+    if not math.isfinite(fv):
+        return "0"
+    if fv == int(fv):
+        return str(int(fv))
+    s = f"{fv:.3f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def _rgba(value: Any, colors: dict) -> tuple[str, float]:
@@ -64,7 +70,7 @@ def _paint(doc: _Doc, spec: Any, box, colors: dict) -> tuple[str, float] | None:
     if not raw or len(raw) < 2:
         return None
     n = len(raw)
-    stops = []
+    parsed_stops = []
     for i, item in enumerate(raw):
         if isinstance(item, dict):
             off, col = item.get("offset", i / (n - 1)), item.get("color")
@@ -73,8 +79,13 @@ def _paint(doc: _Doc, spec: Any, box, colors: dict) -> tuple[str, float] | None:
         else:
             off, col = i / (n - 1), item
         hexc, a = _rgba(col, colors)
-        stops.append(f'<stop offset="{_num(float(off))}" stop-color="{hexc}"'
-                     + (f' stop-opacity="{_num(a)}"' if a < 1 else "") + "/>")
+        parsed_stops.append((float(off), hexc, a))
+    parsed_stops.sort(key=lambda s: s[0])
+    stops = [
+        f'<stop offset="{_num(off)}" stop-color="{hexc}"'
+        + (f' stop-opacity="{_num(a)}"' if a < 1 else "") + "/>"
+        for off, hexc, a in parsed_stops
+    ]
     x0, y0, x1, y1 = box
     bw, bh = max(1e-6, x1 - x0), max(1e-6, y1 - y0)
     gid = doc.uid("g")
@@ -219,8 +230,12 @@ def _vector_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
     stroke_d = " ".join(_open_d(pts, closed) for pts, closed in outline_subs) if outline_subs else d
     has_open = any(not closed for _, closed in outline_subs)
     if el["type"] in LINE_TYPES:
+        if not fill_list or len(fill_list) > 1:
+            return False
+        if isinstance(fill_list[0], dict) and "blend" in fill_list[0]:
+            return False
         paint = _paint(doc, fill_list[0], paint_ref, colors)
-        if paint is None or len(fill_list) > 1:
+        if paint is None:
             return False
         if shapes:
             out.append(f'<path d="{d}" fill="{paint[0]}"' + (f' fill-opacity="{_num(paint[1])}"' if paint[1] < 1 else "") + "/>")
@@ -266,6 +281,8 @@ def _vector_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
         out += under
         if d:
             for one in fill_list:
+                if isinstance(one, dict) and "blend" in one:
+                    return False
                 paint = _paint(doc, one, paint_ref, colors)
                 if paint is None:
                     return False
@@ -283,9 +300,11 @@ def _vector_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
 
 
 def _text_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
-    if set(st) - _TEXT_KEYS or el.get("arc") or el.get("skew"):
+    if set(st) - _TEXT_KEYS or el.get("arc") or el.get("path") or el.get("skew"):
         return False
     if el.get("clip") or str(st.get("blend", "normal")).lower() != "normal" or el.get("fit_width"):
+        return False
+    if any(el.get(k) for k in ("scale_x", "scale_y", "flip_x", "flip_y")):
         return False
     colors = r.colors
     layout = TextLayout(el, st, r.fonts, 1.0, r.text_of(el), r.text_lang(el))
@@ -316,6 +335,8 @@ def _text_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
             return False
         attrs += [f'stroke="{sp[0]}"', f'stroke-width="{_num(strokes[0]["width"] * 2)}"', 'stroke-linejoin="round"',
                   'paint-order="stroke"']
+        if sp[1] < 1:
+            attrs.append(f'stroke-opacity="{_num(sp[1])}"')
     anchor = {"center": "middle", "right": "end"}.get(layout.align, "start")
     attrs.append(f'text-anchor="{anchor}"')
     if layout.lang:
@@ -386,6 +407,15 @@ def canvas_svg(r: Renderer, include_background: bool = True, image_scale: float 
             hexc, a = _rgba(bg, r.colors)
             doc.body.append(f'<rect id="background" width="{_num(c["width"])}" height="{_num(c["height"])}" '
                             f'fill="{hexc}"' + (f' fill-opacity="{_num(a)}"' if a < 1 else "") + "/>")
+        elif isinstance(bg, dict):
+            mark_defs = len(doc.defs)
+            bp = _paint(doc, bg, (0.0, 0.0, float(c["width"]), float(c["height"])), r.colors)
+            if bp is not None and bp[0] != "none":
+                doc.body.append(f'<rect id="background" width="{_num(c["width"])}" height="{_num(c["height"])}" '
+                                f'fill="{bp[0]}"' + (f' fill-opacity="{_num(bp[1])}"' if bp[1] < 1 else "") + "/>")
+            else:
+                del doc.defs[mark_defs:]
+                _image(doc, big.render(include_background=True, only=set()), 0, 0, "background")
         else:
             _image(doc, big.render(include_background=True, only=set()), 0, 0, "background")
     vector: list[str] = []
@@ -413,9 +443,16 @@ def canvas_svg(r: Renderer, include_background: bool = True, image_scale: float 
             continue
         start = len(doc.body)
         for el in elements:
-            st = resolve_style(el.get("style"), r.theme)
+            el_n = r._nums(el)
+            st = r._nums(resolve_style(el.get("style"), r.theme))
             beneath.append(el["id"])
-            if float(st.get("backdrop_blur", 0) or 0) > 0:
+            bb = st.get("backdrop_blur")
+            has_backdrop = bool(st.get("glass")) or (
+                isinstance(bb, dict) and float(bb.get("radius", 0) or 0) > 0
+            ) or (
+                not isinstance(bb, dict) and float(bb or 0) > 0
+            )
+            if has_backdrop:
                 result = big.render_element(el)
                 if result is not None:
                     own, px0, py0, _ = result
@@ -428,13 +465,16 @@ def canvas_svg(r: Renderer, include_background: bool = True, image_scale: float 
                     doc.notes.add("background blur is embedded as a picture of the blurred area")
                 continue
             done = False
-            if el["type"] in VECTOR_TYPES:
-                done = _vector_element(doc, r, el, st)
-            elif el["type"] == "text":
-                done = _text_element(doc, r, el, st)
+            mark_defs, mark_body = len(doc.defs), len(doc.body)
+            if el_n["type"] in VECTOR_TYPES:
+                done = _vector_element(doc, r, el_n, st)
+            elif el_n["type"] == "text":
+                done = _text_element(doc, r, el_n, st)
             if done:
                 vector.append(el["id"])
                 continue
+            del doc.defs[mark_defs:]
+            del doc.body[mark_body:]
             result = big.render_element(el)
             if result is not None:
                 img, px0, py0, blend = result

@@ -23,7 +23,13 @@ _SIMPLE_KEYS = {"fill", "stroke", "opacity", "use", "shadow", "glow", "blend"}
 
 
 def _n(v: float) -> str:
-    return f"{v:.3f}".rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+    fv = float(v)
+    if not math.isfinite(fv):
+        return "0"
+    if fv == int(fv):
+        return str(int(fv))
+    s = f"{fv:.3f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 class _Writer:
@@ -110,17 +116,23 @@ class _Page:
                 return None
             stops.append((float(off), (r / 255, g / 255, b / 255)))
         stops.sort(key=lambda s: s[0])
+        lo, hi = stops[0][0], stops[-1][0]
+        if hi <= lo + 1e-6:
+            return None
+        if len(stops) > 2 and any(stops[i + 1][0] <= stops[i][0] + 1e-6 for i in range(len(stops) - 1)):
+            return None
         funcs = []
         for (o0, c0), (o1, c1) in zip(stops, stops[1:]):
             funcs.append(self.w.add(f"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [{' '.join(_n(v) for v in c0)}] "
                                     f"/C1 [{' '.join(_n(v) for v in c1)}] >>".encode()))
-        lo, hi = stops[0][0], stops[-1][0]
         if len(funcs) == 1:
             fn = funcs[0]
+            dom_lo, dom_hi = 0.0, 1.0
         else:
             bounds = " ".join(_n(o) for o, _ in stops[1:-1])
             fn = self.w.add(f"<< /FunctionType 3 /Domain [{_n(lo)} {_n(hi)}] /Functions [{' '.join(f'{f} 0 R' for f in funcs)}] "
                             f"/Bounds [{bounds}] /Encode [{' '.join('0 1' for _ in funcs)}] >>".encode())
+            dom_lo, dom_hi = lo, hi
         x0, y0, x1, y1 = box
         bw, bh = max(1e-6, x1 - x0), max(1e-6, y1 - y0)
         H = self.h
@@ -132,14 +144,14 @@ class _Page:
             ax, ay = cx - ca * half + ca * 2 * half * lo, cy - sa * half + sa * 2 * half * lo
             bx, by = cx - ca * half + ca * 2 * half * hi, cy - sa * half + sa * 2 * half * hi
             shading = (f"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [{_n(ax)} {_n(H - ay)} {_n(bx)} {_n(H - by)}] "
-                       f"/Domain [{_n(lo)} {_n(hi)}] /Function {fn} 0 R /Extend [true true] >>")
+                       f"/Domain [{_n(dom_lo)} {_n(dom_hi)}] /Function {fn} 0 R /Extend [true true] >>")
             matrix = "1 0 0 1 0 0"
         else:
             cx, cy = x0 + bw * float(spec.get("cx", 0.5)), y0 + bh * float(spec.get("cy", 0.5))
             rad = float(spec.get("r", 0.5))
             rx, ry = (max(bw, bh) * rad,) * 2 if spec.get("circle") else (bw * rad, bh * rad)
             shading = (f"<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [0 0 {_n(lo)} 0 0 {_n(hi)}] "
-                       f"/Domain [{_n(lo)} {_n(hi)}] /Function {fn} 0 R /Extend [true true] >>")
+                       f"/Domain [{_n(dom_lo)} {_n(dom_hi)}] /Function {fn} 0 R /Extend [true true] >>")
             matrix = f"{_n(rx)} 0 0 {_n(ry)} {_n(cx)} {_n(H - cy)}"
         sh = self.w.add(shading.encode())
         name = f"P{len(self.patterns) + 1}"
@@ -199,9 +211,11 @@ def _vector(page: _Page, r: Renderer, el: dict, st: dict, big: Renderer, scale: 
     opacity = float(st.get("opacity", 1))
     rule = "evenodd"
     if t == "text":
-        if el.get("arc") or el.get("path"):
+        if el.get("arc") or el.get("path") or el.get("skew"):
             return False
         layout = TextLayout(el, st, r.fonts, 4.0, r.text_of(el), r.text_lang(el))
+        if layout.skew:
+            return False
         if layout.shaper and any(f.color for f in layout.shaper.chain if layout.shaper.used):
             if any(layout.shaper.color_runs.get(line) for line, _ in layout.lines):
                 return False
@@ -268,26 +282,36 @@ def canvases_pdf(renderers: list[Renderer], include_background: bool = True, ima
         big = r.derive(r.k * scale)
         if include_background and not _is_none(c.get("background")):
             bg = c["background"]
+            bg_rect = [[(0, 0), (c["width"], 0), (c["width"], c["height"]), (0, c["height"])]]
+            bg_box = (0, 0, c["width"], c["height"])
             if isinstance(bg, str) and not bg.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                page.fill([[(0, 0), (c["width"], 0), (c["width"], c["height"]), (0, c["height"])]], bg,
-                          (0, 0, c["width"], c["height"]), "nonzero")
+                page.fill(bg_rect, bg, bg_box, "nonzero")
+            elif isinstance(bg, dict) and page.fill(bg_rect, bg, bg_box, "nonzero"):
+                pass
             else:
                 page.image(big.render(include_background=True, only=set()), 0, 0, scale)
         beneath: list[str] = []
+        units: list[tuple[dict | None, list[dict], list[dict]]] = []
         for layer, elements in r.stack():
             props = r.layer_props(layer) if layer else None
             if props and not props["visible"]:
                 continue
+            if props and props["clip"] and units:
+                units[-1][2].extend(elements)
+                continue
+            units.append((layer, list(elements), []))
+        for layer, elements, clipped in units:
+            props = r.layer_props(layer) if layer else None
             plain = props is None or (not props["style"] and props["blend"] == "normal" and not props["clip"]
                                       and props["opacity"] >= 1)
-            if not plain:
-                ids = {e["id"] for e in elements}
+            if not plain or clipped:
+                ids = {e["id"] for e in elements + clipped}
                 beneath.extend(ids)
                 img = big.render(include_background=False, only=ids)
                 bbox = img.getchannel("A").getbbox()
                 if bbox:
                     page.image(img.crop(bbox), bbox[0], bbox[1], scale)
-                report["raster"].append(f"layer:{props['name']}")
+                report["raster"].append(f"layer:{props['name'] if props else 'base'}")
                 continue
             for el in elements:
                 st = r._nums(resolve_style(el.get("style"), r.theme))
@@ -305,6 +329,8 @@ def canvases_pdf(renderers: list[Renderer], include_background: bool = True, ima
                     report["raster"].append(el["id"])
                     continue
                 mark = len(page.ops)
+                mark_imgs = set(page.images)
+                mark_pats = set(page.patterns)
                 try:
                     done = _vector(page, r, r._nums(el), st, big, scale)
                 except ValueError:
@@ -313,6 +339,12 @@ def canvases_pdf(renderers: list[Renderer], include_background: bool = True, ima
                     report["vector"].append(el["id"])
                     continue
                 del page.ops[mark:]
+                for k in list(page.images):
+                    if k not in mark_imgs:
+                        page.images.pop(k, None)
+                for k in list(page.patterns):
+                    if k not in mark_pats:
+                        page.patterns.pop(k, None)
                 result = big.render_element(el)
                 if result is not None:
                     img, px0, py0, _ = result

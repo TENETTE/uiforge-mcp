@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 import shutil
 from html.parser import HTMLParser
@@ -34,11 +35,45 @@ _STATE_PSEUDO = {"hover": ":hover", "pressed": ":active", "focused": ":focus-wit
 
 
 def _n(v: float) -> str:
-    return f"{v:.2f}".rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+    fv = float(v)
+    if not math.isfinite(fv):
+        return "0"
+    if fv == int(fv):
+        return str(int(fv))
+    s = f"{fv:.2f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def _ident(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "-", str(text)) or "x"
+
+
+def _safe_font(name: Any, default: str = "Inter") -> str:
+    return re.sub(r"[^\w \-]", "", str(name or default)) or default
+
+
+def _scope_css_rules(rules: list[str], scope_cls: str) -> str:
+    """Scope page-level CSS selectors to .{scope_cls} while preserving @keyframes blocks."""
+    out: list[str] = []
+    prefix = f".{scope_cls}"
+    for rule in rules:
+        if not rule:
+            continue
+        if rule.startswith("@keyframes ") or "{" not in rule:
+            out.append(rule)
+            continue
+        sel_str, body = rule.split("{", 1)
+        scoped = []
+        for s in sel_str.split(","):
+            s = s.strip()
+            if not s:
+                continue
+            if s == ".page" or s.startswith(".page.") or s.startswith(".page "):
+                scoped.append(prefix + s[5:])
+            else:
+                scoped.append(f"{prefix} {s}")
+        out.append(f"{','.join(scoped)}{{{body}")
+    return "".join(out)
 
 
 class _Ctx:
@@ -324,6 +359,46 @@ def _text_html(ctx: _Ctx, el: dict, st: dict) -> tuple[str, dict] | None:
                     "-webkit-line-clamp": str(int(el["max_lines"])), "overflow": "hidden"})
     if float(st.get("opacity", 1)) < 1:
         css["opacity"] = _n(float(st["opacity"]))
+    if el.get("skew") or layout.skew:
+        return None
+    blend = str(st.get("blend", "normal")).lower()
+    if blend != "normal":
+        if blend not in _BLENDS:
+            return None
+        css["mix-blend-mode"] = blend
+    t_filters = []
+    if st.get("blur"):
+        if isinstance(st["blur"], dict):
+            return None
+        t_filters.append(f"blur({_n(float(st['blur']) / 2)}px)")
+    adj = st.get("adjust")
+    if adj:
+        if not isinstance(adj, dict) or set(adj) - {"brightness", "contrast", "saturation", "hue", "invert"}:
+            return None
+        if adj.get("brightness"):
+            t_filters.append(f"brightness({_n(1 + float(adj['brightness']))})")
+        if adj.get("contrast"):
+            t_filters.append(f"contrast({_n(1 + float(adj['contrast']))})")
+        if adj.get("saturation"):
+            t_filters.append(f"saturate({_n(1 + float(adj['saturation']))})")
+        if adj.get("hue"):
+            t_filters.append(f"hue-rotate({_n(float(adj['hue']))}deg)")
+        if adj.get("invert"):
+            t_filters.append("invert(1)")
+    if t_filters:
+        css["filter"] = " ".join(t_filters)
+    if st.get("backdrop_blur"):
+        bb = st["backdrop_blur"]
+        radius = float(bb.get("radius", 8)) if isinstance(bb, dict) else float(bb)
+        css["backdrop-filter"] = css["-webkit-backdrop-filter"] = f"blur({_n(radius / 2)}px)"
+    if not _is_none(st.get("mask")):
+        if str(st.get("mask_mode", "alpha")) != "alpha":
+            return None
+        m = ctx.paint(st["mask"], max(1.0, x1 - x0), max(1.0, y1 - y0))
+        if m is None:
+            return None
+        css["-webkit-mask-image"] = css["mask-image"] = m
+    css.update(_transform(el, (x0, top, x1, y1), r._pivot(el, layout.box_px)))
     raw = r.text_of(el)
     lang = layout.lang or ("tr" if str(upper).lower() == "tr" or case.startswith("tr") else None)
     attrs = f' lang="{html.escape(lang)}"' if lang else ""
@@ -350,6 +425,9 @@ def _bound_arc_svg(ctx: _Ctx, el: dict, st: dict, svg_doc) -> tuple[str, dict, s
     cx, cy = float(el.get("cx", 0)), float(el.get("cy", 0))
     rad = float(el.get("radius", 0))
     a0_deg, a1_deg = float(el.get("start_angle", 0)), float(el.get("end_angle", 270))
+    diff_deg = a1_deg - a0_deg
+    if abs(diff_deg) >= 359.99:
+        a1_deg = a0_deg + (359.99 if diff_deg >= 0 else -359.99)
     a0, a1 = math.radians(a0_deg), math.radians(a1_deg)
     x0, y0 = cx + rad * math.cos(a0), cy + rad * math.sin(a0)
     x1, y1 = cx + rad * math.cos(a1), cy + rad * math.sin(a1)
@@ -497,7 +575,7 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
             "border": f"{_n(wc['border_width'])}px solid rgba({bd_r},{bd_g},{bd_b},{_n(bd_a / 255)})",
             "border-radius": rad_css,
             "color": f"rgba({tx_r},{tx_g},{tx_b},{_n(tx_a / 255)})",
-            "font-family": f"'{el.get('font') or 'Inter'}',sans-serif",
+            "font-family": f"'{_safe_font(el.get('font'), 'Inter')}',sans-serif",
             "font-size": f"{_n(float(el.get('size', 15)))}px",
             "padding": f"0 {_n(float(el.get('padding', 12)))}px",
             "outline": "none",
@@ -505,7 +583,7 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
         itype = html.escape(str(el.get("input_type", "text")).lower(), quote=True)
         val = html.escape(str(el.get("value") or ""), quote=True)
         ph = html.escape(str(el.get("placeholder") or ""), quote=True)
-        attrs = [f'type="{itype}"', f'defaultValue="{val}"' if False else f'value="{val}"']
+        attrs = [f'type="{itype}"', f'value="{val}"']
         if ph:
             attrs.append(f'placeholder="{ph}"')
         if el.get("bind"):
@@ -536,7 +614,7 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
             "gap": f"{_n(float(el.get('gap', 8)))}px",
             "overflow-y": "hidden" if d == "horizontal" else "auto",
             "overflow-x": "auto" if d in ("horizontal", "both") else "hidden",
-            "font-family": f"'{el.get('font') or 'Inter'}',sans-serif",
+            "font-family": f"'{_safe_font(el.get('font'), 'Inter')}',sans-serif",
             "scrollbar-width": "thin",
             "scrollbar-color": f"{ctx.color(el.get('scrollbar_color', '#94a3b8@0.58'))} transparent",
         }
@@ -612,7 +690,7 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
             "border": f"{_n(wc['border_width'])}px solid rgba({bd_r},{bd_g},{bd_b},{_n(bd_a / 255)})",
             "border-radius": rad_css,
             "color": f"rgba({tx_r},{tx_g},{tx_b},{_n(tx_a / 255)})",
-            "font-family": f"'{el.get('font') or 'Inter'}',sans-serif",
+            "font-family": f"'{_safe_font(el.get('font'), 'Inter')}',sans-serif",
             "font-size": f"{_n(float(el.get('size', 14)))}px",
             "padding": f"0 {_n(float(el.get('padding', 12)))}px",
             "cursor": "pointer",
@@ -666,7 +744,7 @@ def _widget_chrome(ctx: _Ctx, el: dict, eid: str, layout: str, W: float, H: floa
         return []
     out: list[str] = []
     x, y = float(el.get("x", 0)), float(el.get("y", 0))
-    font = html.escape(str(el.get("font") or "Inter"), quote=True)
+    font = _safe_font(el.get("font"), "Inter")
     pin = el.get("pin") or {}
 
     def _pin_shift(css: dict, lx: float, ly: float, lw: float | None, lh: float) -> None:
@@ -714,7 +792,7 @@ def _widget_chrome(ctx: _Ctx, el: dict, eid: str, layout: str, W: float, H: floa
                 vtxt = f"{int(round(val))}" if abs(val - round(val)) < 1e-4 else f"{val:.1f}"
                 vcss = {
                     "left": f"{_n(x)}px", "top": f"{_n(ly)}px", "width": f"{_n(max(16.0, w - 2.0))}px",
-                    "text-align": "right", "font-family": f"'{el.get('font') or 'JetBrains Mono'}',monospace",
+                    "text-align": "right", "font-family": f"'{_safe_font(el.get('font'), 'JetBrains Mono')}',monospace",
                     "font-size": f"{_n(lsize)}px", "font-weight": "600",
                     "color": ctx.color(el.get("fill_color", "#38bdf8")),
                     "line-height": "1.2", "white-space": "nowrap", "pointer-events": "none",
@@ -1206,7 +1284,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                      + "</script>") if has_runtime else ""
         report.setdefault("parts", {})[c["id"]] = {
             "file": pages[c["id"]], "fonts_css": fonts_css, "size": size, "bg_css": bg_css,
-            "page_css": "".join(page_css), "body": "\n".join(body), "W": W, "H": H, "ix": cfg}
+            "page_css": "".join(page_css), "page_css_list": list(page_css),
+            "body": "\n".join(body), "W": W, "H": H, "ix": cfg}
         doc = (f"<!doctype html>\n<html lang=\"{html.escape(language or 'en')}\"><head><meta charset=\"utf-8\">"
                f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                f"<link rel=\"icon\" href=\"data:,\">"
@@ -1225,7 +1304,20 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
         import base64
         # Build one self-contained shareable index.html with all pages, inlined CSS, JS & base64 assets
         def _inline_assets(text: str) -> str:
-            def _rep(m: re.Match) -> str:
+            def _rep_url(m: re.Match) -> str:
+                rel = m.group(2)
+                fp = out / rel
+                if not fp.is_file():
+                    return m.group(0)
+                ext = fp.suffix.lower()
+                mime = {
+                    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                    ".webp": "image/webp", ".ttf": "font/ttf", ".otf": "font/otf", ".woff2": "font/woff2",
+                }.get(ext, "application/octet-stream")
+                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                return f"url(data:{mime};base64,{b64})"
+
+            def _rep_src(m: re.Match) -> str:
                 rel = m.group(1)
                 fp = out / rel
                 if not fp.is_file():
@@ -1236,12 +1328,17 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                     ".webp": "image/webp", ".ttf": "font/ttf", ".otf": "font/otf", ".woff2": "font/woff2",
                 }.get(ext, "application/octet-stream")
                 b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
-                return m.group(0).replace(rel, f"data:{mime};base64,{b64}")
-            text = re.sub(r'url\((assets/[^)]+)\)', _rep, text)
-            text = re.sub(r'src="(assets/[^"]+)"', _rep, text)
+                return f'src="data:{mime};base64,{b64}"'
+
+            text = re.sub(r"""url\((['"]?)(assets/[^)'"]+)\1\)""", _rep_url, text)
+            text = re.sub(r'src="(assets/[^"]+)"', _rep_src, text)
             return text
 
-        page_css_all = []
+        dedup_fonts_css = _inline_assets("".join(
+            f"@font-face{{font-family:'{fam}';src:url(assets/fonts/{file});font-weight:{'100 900' if var else w};font-display:swap}}"
+            for fam, (file, w, var) in all_fonts.items()
+        ))
+        page_css_all = [dedup_fonts_css] if dedup_fonts_css else []
         page_divs = []
         page_ix = {}
         page_map = {}
@@ -1251,10 +1348,11 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             cls = f"sf-page-{_ident(cid)}"
             page_map[p["file"]] = cid
             page_map[cid] = cid
-            page_css_all.append(_inline_assets(p["fonts_css"]) + f".{cls}{{{p['size']};{_inline_assets(p['bg_css'])}}}" + _inline_assets(p["page_css"]))
+            scoped_css = _scope_css_rules(p.get("page_css_list") or [], cls)
+            page_css_all.append(f".{cls}{{{p['size']};{_inline_assets(p['bg_css'])}}}" + _inline_assets(scoped_css))
             vis = "" if idx_p == 0 else "display:none;"
             page_divs.append(
-                f'<main class="page {cls}" data-screen="{html.escape(cid)}" data-w="{_n(p["W"])}" data-h="{_n(p["H"])}" '
+                f'<main class="page {cls}" data-screen="{html.escape(cid, quote=True)}" data-w="{_n(p["W"])}" data-h="{_n(p["H"])}" '
                 f'style="{vis}">{_inline_assets(p["body"])}</main>'
             )
             page_ix[cid] = p["ix"]
@@ -1263,14 +1361,14 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             + RUNTIME_JS
             + "\nconst PAGES=" + json.dumps(page_ix, ensure_ascii=False).replace("</", "<\\/") + ";"
             + "\nconst MAP=" + json.dumps(page_map, ensure_ascii=False).replace("</", "<\\/") + ";"
-            + "\nlet stack=[" + json.dumps(canvases[0]["id"]) + "];"
+            + "\nlet stack=[" + json.dumps(canvases[0]["id"], ensure_ascii=False).replace("</", "<\\/") + "];"
             + "\nconst nodes=Array.from(document.querySelectorAll('main.page[data-screen]'));"
             + "\nfunction fit(){if(!document.body.classList.contains('fit'))return;"
               "const p=nodes.find(n=>n.style.display!=='none');if(!p)return;"
               "const s=Math.min(innerWidth/(+p.dataset.w||1),innerHeight/(+p.dataset.h||1));"
               "p.style.transform='scale('+s+')';}"
             + "\nfunction show(id){const tgt=MAP[id]||id;nodes.forEach(n=>{n.style.display=(n.dataset.screen===tgt?'':'none');});"
-              "const cur=nodes.find(n=>n.dataset.screen===tgt);if(cur&&PAGES[tgt])uiforgeApplyData(cur,PAGES[tgt],{});fit();}"
+              "const cur=nodes.find(n=>n.dataset.screen===tgt);if(cur&&PAGES[tgt])uiforgeApplyData(cur,PAGES[tgt],null);fit();}"
             + "\nfunction go(href,mode,to){if(href==='#back'||mode==='back'){if(stack.length>1)stack.pop();show(stack[stack.length-1]);return;}"
               "if(mode==='url'){window.open(href,'_blank','noopener');return;}"
               "const tgt=MAP[to]||MAP[href]||to||href;if(PAGES[tgt]){stack.push(tgt);show(tgt);}}"
@@ -1403,17 +1501,38 @@ body.fit .page{transform-origin:center center}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
 
-RUNTIME_JS = """function _ufReadShared(cfg) {
+RUNTIME_JS = """var _ufMemShared = {};
+function _ufById(root, id) {
+  if (!root || !id) return null;
+  var sid = String(id);
+  var esc = (typeof CSS !== 'undefined' && CSS.escape)
+    ? CSS.escape(sid)
+    : sid.replace(/([^a-zA-Z0-9_-])/g, '\\\\$1').replace(/^(\\d)/, '\\\\3$1 ');
+  try { return root.querySelector('#' + esc); } catch (e) { return null; }
+}
+function _ufReadShared(cfg) {
   if (!cfg || cfg.sharedState === false) return {};
-  try { return JSON.parse(sessionStorage.getItem('uiforge_shared_state') || '{}') || {}; } catch (e) { return {}; }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      return JSON.parse(sessionStorage.getItem('uiforge_shared_state') || '{}') || {};
+    }
+  } catch (e) {}
+  return Object.assign({}, _ufMemShared);
 }
 function _ufWriteShared(cfg, patch) {
   if (!cfg || cfg.sharedState === false || !patch) return;
+  Object.assign(_ufMemShared, patch);
   try {
-    var cur = _ufReadShared(cfg);
-    Object.assign(cur, patch);
-    sessionStorage.setItem('uiforge_shared_state', JSON.stringify(cur));
+    if (typeof sessionStorage !== 'undefined') {
+      var cur = _ufReadShared(cfg);
+      Object.assign(cur, patch);
+      sessionStorage.setItem('uiforge_shared_state', JSON.stringify(cur));
+    }
   } catch (e) {}
+}
+function _ufClearShared() {
+  _ufMemShared = {};
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('uiforge_shared_state'); } catch (e) {}
 }
 function uiforgeApplyData(root, cfg, patch) {
   cfg = cfg || {};
@@ -1421,13 +1540,14 @@ function uiforgeApplyData(root, cfg, patch) {
   var d = Object.assign({}, cfg.data || {}, shared, patch || {});
   cfg.data = d;
   if (patch && Object.keys(patch).length) _ufWriteShared(cfg, patch);
+  if (!root) return d;
   var tpls = cfg.templates || {};
   Object.keys(tpls).forEach(function (id) {
-    var el = root.querySelector('#' + id);
+    var el = _ufById(root, id);
     if (el) el.textContent = tpls[id].replace(/\\{([A-Za-z_][\\w.-]*)\\}/g, function (m, k) { return k in d ? String(d[k]) : m; });
   });
   (cfg.bindings || []).forEach(function (b) {
-    var el = root.querySelector('#' + b.id);
+    var el = _ufById(root, b.id);
     if (!el) return;
     try {
       var v = (new Function('d', 'return (' + b.js + ');'))(d);
@@ -1435,16 +1555,21 @@ function uiforgeApplyData(root, cfg, patch) {
       else if (b.prop === 'x') el.style.left = Number(v) + 'px';
       else if (b.prop === 'y') el.style.top = Number(v) + 'px';
       else if (b.prop === 'rotation') el.style.transform = 'rotate(' + (Number(v) - Number(el.dataset.baseRot || 0)) + 'deg)';
+      else if (b.prop === 'scale') el.style.transform = 'scale(' + Number(v) + ')';
+      else if (b.prop === 'scale_x') el.style.transform = 'scaleX(' + Number(v) + ')';
+      else if (b.prop === 'scale_y') el.style.transform = 'scaleY(' + Number(v) + ')';
       else if (b.prop === 'end_angle' && el.dataset.arc) {
         var am = JSON.parse(el.dataset.arc), pth = el.querySelector('svg path');
         if (pth) {
-          var a0 = am.start * Math.PI / 180, a1 = Number(v) * Math.PI / 180, span = Math.abs(Number(v) - am.start);
+          var diff = Number(v) - am.start;
+          if (Math.abs(diff) >= 359.99) diff = diff >= 0 ? 359.99 : -359.99;
+          var a0 = am.start * Math.PI / 180, a1 = (am.start + diff) * Math.PI / 180, span = Math.abs(diff);
           var x0 = am.cx + am.r * Math.cos(a0), y0 = am.cy + am.r * Math.sin(a0);
           var x1 = am.cx + am.r * Math.cos(a1), y1 = am.cy + am.r * Math.sin(a1);
-          pth.setAttribute('d', 'M' + x0.toFixed(2) + ' ' + y0.toFixed(2) + ' A' + am.r + ' ' + am.r + ' 0 ' + (span > 180 ? 1 : 0) + ' ' + (Number(v) >= am.start ? 1 : 0) + ' ' + x1.toFixed(2) + ' ' + y1.toFixed(2));
+          pth.setAttribute('d', 'M' + x0.toFixed(2) + ' ' + y0.toFixed(2) + ' A' + am.r + ' ' + am.r + ' 0 ' + (span > 180 ? 1 : 0) + ' ' + (diff >= 0 ? 1 : 0) + ' ' + x1.toFixed(2) + ' ' + y1.toFixed(2));
         }
       }
-      else if (b.prop === 'opacity') el.style.opacity = String(Math.max(0, Math.min(1, Number(v))));
+      else if (b.prop === 'opacity' || b.prop === 'style.opacity') el.style.opacity = String(Math.max(0, Math.min(1, Number(v))));
       else if (b.prop === 'visible') el.style.display = v ? '' : 'none';
       else if (b.prop === 'text') el.textContent = String(v);
       else if (b.prop === 'style.fill' || b.prop === 'fill') {
@@ -1452,6 +1577,8 @@ function uiforgeApplyData(root, cfg, patch) {
           var fNodes = el.querySelectorAll('svg path[fill]:not([fill="none"]),svg rect[fill]:not([fill="none"]),svg circle[fill]:not([fill="none"]),svg polygon[fill]:not([fill="none"])');
           if (fNodes.length) fNodes.forEach(function (n) { n.setAttribute('fill', String(v)); });
           else el.querySelectorAll('svg [stroke]:not([stroke="none"])').forEach(function (n) { n.setAttribute('stroke', String(v)); });
+        } else if (el.classList.contains('text')) {
+          el.style.color = String(v);
         } else el.style.background = String(v);
       }
       else if (b.prop === 'style.stroke.color' || b.prop === 'style.stroke' || b.prop === 'stroke') {
@@ -1476,7 +1603,7 @@ function uiforgeApplyData(root, cfg, patch) {
     var k = inp.dataset.bind;
     if (!(k in d)) return;
     if (inp.type === 'checkbox') inp.checked = !!d[k];
-    else if (inp !== document.activeElement) inp.value = String(d[k]);
+    else if (typeof document === 'undefined' || inp !== document.activeElement) inp.value = String(d[k]);
     if (inp.id) {
       var valEl = root.querySelector('[data-val-for="' + inp.id + '"]');
       if (valEl) { var n = Number(d[k]); valEl.textContent = isNaN(n) ? String(d[k]) : (Math.abs(n - Math.round(n)) < 1e-4 ? String(Math.round(n)) : n.toFixed(1)); }
@@ -1485,13 +1612,23 @@ function uiforgeApplyData(root, cfg, patch) {
   return d;
 }
 function uiforgeAttach(root, cfg, go, onSfx) {
+  if (!root) return function () {};
   cfg = cfg || {};
-  var rules = cfg.rules || [], anims = cfg.anims || {}, timers = [];
+  go = go || function () {};
+  var rules = cfg.rules || [], anims = cfg.anims || {}, timers = [], listeners = [];
+  function listen(tgt, ev, fn) {
+    tgt.addEventListener(ev, fn);
+    listeners.push([tgt, ev, fn]);
+  }
+  function isHidden() {
+    if (root.style && root.style.display === 'none') return true;
+    try { return typeof getComputedStyle === 'function' && getComputedStyle(root).display === 'none'; } catch (e) { return false; }
+  }
   function stateHost(r, srcEl) {
     if (!srcEl || r.id === 'canvas') return root;
     var tgts = (cfg.stateTargets && cfg.stateTargets[r.state]) || [];
     if (!tgts.length) return root;
-    var hitLocal = (srcEl.id && tgts.indexOf(srcEl.id) !== -1) || tgts.some(function (tid) { return !!srcEl.querySelector('#' + tid); });
+    var hitLocal = (srcEl.id && tgts.indexOf(srcEl.id) !== -1) || tgts.some(function (tid) { return !!_ufById(srcEl, tid); });
     return hitLocal ? srcEl : root;
   }
   function act(r, srcEl) {
@@ -1509,9 +1646,9 @@ function uiforgeAttach(root, cfg, go, onSfx) {
       else if (a === 'toggle_state') stateHost(r, srcEl).classList.toggle('s-' + r.stateKey);
       else if (a === 'set_data' && r.data) { uiforgeApplyData(root, cfg, r.data); }
       else if (a === 'reset_data') {
-        try { sessionStorage.removeItem('uiforge_shared_state'); } catch (e) {}
+        _ufClearShared();
         cfg.data = Object.assign({}, cfg.defaults || {});
-        uiforgeApplyData(root, cfg, cfg.data);
+        uiforgeApplyData(root, cfg, null);
       }
       else go(r.href, a, r.to);
     };
@@ -1521,13 +1658,13 @@ function uiforgeAttach(root, cfg, go, onSfx) {
     rules.forEach(function (r) { if (r.trigger === trigger && (id === null || r.id === id)) act(r, srcEl); });
   }
   function on(type, trigger, edge) {
-    root.addEventListener(type, function (e) {
+    listen(root, type, function (e) {
       var el = e.target && e.target.closest ? e.target.closest('[data-ix]') : null;
       if (el && (!edge || !el.contains(e.relatedTarget))) fire(el.dataset.ix, trigger, el);
     });
   }
   function focusables() {
-    var list = (cfg.focus || []).map(function (id) { return root.querySelector('#' + id); }).filter(Boolean);
+    var list = (cfg.focus || []).map(function (id) { return _ufById(root, id); }).filter(Boolean);
     if (!list.length) list = Array.prototype.slice.call(root.querySelectorAll('[data-href],[data-ix],[tabindex]'));
     return list.filter(function (el) { return el.style.display !== 'none'; });
   }
@@ -1548,15 +1685,15 @@ function uiforgeAttach(root, cfg, go, onSfx) {
       if (valEl) { var n = Number(el.value); valEl.textContent = Math.abs(n - Math.round(n)) < 1e-4 ? String(Math.round(n)) : n.toFixed(1); }
     }
     if (el && el.dataset && el.dataset.bind) {
-      cfg.data = Object.assign({}, cfg.data || {});
       var v = el.type === 'checkbox' ? !!el.checked : (el.type === 'range' || el.type === 'number' ? Number(el.value) : el.value);
-      cfg.data[el.dataset.bind] = v;
-      uiforgeApplyData(root, cfg, cfg.data);
+      var patch = {};
+      patch[el.dataset.bind] = v;
+      uiforgeApplyData(root, cfg, patch);
     }
   }
-  root.addEventListener('input', syncBoundInput);
-  root.addEventListener('change', syncBoundInput);
-  root.addEventListener('click', function (e) {
+  listen(root, 'input', syncBoundInput);
+  listen(root, 'change', syncBoundInput);
+  listen(root, 'click', function (e) {
     var el = e.target && e.target.closest ? e.target.closest('[data-href]') : null;
     if (!el) return;
     var ixEl = e.target && e.target.closest ? e.target.closest('[data-ix]') : null;
@@ -1566,37 +1703,48 @@ function uiforgeAttach(root, cfg, go, onSfx) {
     })) return;
     go(el.dataset.href, el.dataset.mode, el.dataset.to);
   });
-  root.addEventListener('keydown', function (e) {
+  listen(root, 'keydown', function (e) {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-href],[data-ix]')) { e.preventDefault(); e.target.click(); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); moveFocus(1); }
     if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); moveFocus(-1); }
   });
-  function key(e) { fire(null, 'key:' + e.key); }
-  document.addEventListener('keydown', key);
+  function key(e) { if (!isHidden()) fire(null, 'key:' + e.key); }
+  if (typeof document !== 'undefined') listen(document, 'keydown', key);
   var gpPrev = {}, raf = 0;
   function pollGamepad() {
-    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    for (var i = 0; i < pads.length; i++) {
-      var gp = pads[i]; if (!gp) continue;
-      var up = (gp.buttons[12] && gp.buttons[12].pressed) || (gp.axes[1] || 0) < -0.5;
-      var dn = (gp.buttons[13] && gp.buttons[13].pressed) || (gp.axes[1] || 0) > 0.5;
-      var lt = (gp.buttons[14] && gp.buttons[14].pressed) || (gp.axes[0] || 0) < -0.5;
-      var rt = (gp.buttons[15] && gp.buttons[15].pressed) || (gp.axes[0] || 0) > 0.5;
-      var ok = gp.buttons[0] && gp.buttons[0].pressed;
-      var bk = gp.buttons[1] && gp.buttons[1].pressed;
-      if ((dn || rt) && !gpPrev.next) moveFocus(1);
-      if ((up || lt) && !gpPrev.prev) moveFocus(-1);
-      if (ok && !gpPrev.ok && document.activeElement && root.contains(document.activeElement)) document.activeElement.click();
-      if (bk && !gpPrev.bk) go('#back', 'back');
-      gpPrev = { next: dn || rt, prev: up || lt, ok: ok, bk: bk };
-      break;
+    if (!isHidden()) {
+      var pads = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
+      for (var i = 0; i < pads.length; i++) {
+        var gp = pads[i]; if (!gp) continue;
+        var up = (gp.buttons[12] && gp.buttons[12].pressed) || (gp.axes[1] || 0) < -0.5;
+        var dn = (gp.buttons[13] && gp.buttons[13].pressed) || (gp.axes[1] || 0) > 0.5;
+        var lt = (gp.buttons[14] && gp.buttons[14].pressed) || (gp.axes[0] || 0) < -0.5;
+        var rt = (gp.buttons[15] && gp.buttons[15].pressed) || (gp.axes[0] || 0) > 0.5;
+        var ok = gp.buttons[0] && gp.buttons[0].pressed;
+        var bk = gp.buttons[1] && gp.buttons[1].pressed;
+        if ((dn || rt) && !gpPrev.next) moveFocus(1);
+        if ((up || lt) && !gpPrev.prev) moveFocus(-1);
+        if (ok && !gpPrev.ok && document.activeElement && root.contains(document.activeElement)) document.activeElement.click();
+        if (bk && !gpPrev.bk) go('#back', 'back');
+        gpPrev = { next: dn || rt, prev: up || lt, ok: ok, bk: bk };
+        break;
+      }
     }
     raf = requestAnimationFrame(pollGamepad);
   }
-  if (typeof requestAnimationFrame === 'function' && navigator.getGamepads) raf = requestAnimationFrame(pollGamepad);
-  if ((cfg.bindings && cfg.bindings.length) || (cfg.data && Object.keys(cfg.data).length)) uiforgeApplyData(root, cfg, cfg.data);
+  if (typeof requestAnimationFrame === 'function' && typeof navigator !== 'undefined' && navigator.getGamepads) raf = requestAnimationFrame(pollGamepad);
+  var sharedInit = _ufReadShared(cfg);
+  if ((cfg.bindings && cfg.bindings.length) || (cfg.data && Object.keys(cfg.data).length)
+      || (cfg.templates && Object.keys(cfg.templates).length) || Object.keys(sharedInit).length
+      || root.querySelector('[data-bind]')) {
+    uiforgeApplyData(root, cfg, null);
+  }
   fire(null, 'load');
-  return function () { timers.forEach(clearTimeout); if (raf) cancelAnimationFrame(raf); document.removeEventListener('keydown', key); };
+  return function () {
+    timers.forEach(clearTimeout);
+    if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+    listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2]); });
+  };
 }
 """
 
@@ -1810,8 +1958,9 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
         used.add(name)
         comp_map.append((c["id"], name))
         cls = f"page-{_ident(c['id'])}"
+        scoped_page_css = _scope_css_rules(part.get("page_css_list") or [], cls)
         (comp_dir / f"{name}.css").write_text(part["fonts_css"] + f".{cls}{{{part['size']};{part['bg_css']}}}"
-                                              + part["page_css"] + "\n", encoding="utf-8")
+                                              + scoped_page_css + "\n", encoding="utf-8")
         jsx, images, svgs = to_jsx(part["body"], tailwind=tailwind)
         lines = ["import { useEffect, useRef } from 'react';", "import './styles.css';", f"import './{name}.css';",
                  "import { uiforgeAttach, uiforgeApplyData } from './uiforge-runtime.js';"]
@@ -1957,6 +2106,7 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
             f"    if (target === '#back' || target === 'back' || mode === 'back') {{\n"
             f"      setStack(s => s.length > 1 ? s.slice(0, -1) : s); return;\n"
             f"    }}\n"
+            f"    if (mode === 'url') {{ window.open(target, '_blank', 'noopener'); return; }}\n"
             f"    setStack(s => [...s, target]);\n"
             f"  }};\n"
             f"  switch (current) {{\n{cases}\n    default: return <{comp_map[0][1]} onNavigate={{onNavigate}} />;\n  }}\n"

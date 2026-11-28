@@ -79,7 +79,8 @@ def _attrs(node: ET.Element) -> dict[str, str]:
     for decl in (node.get("style") or "").split(";"):
         if ":" in decl:
             k, v = decl.split(":", 1)
-            out[k.strip()] = v.strip()
+            val = re.sub(r"\s*!important\s*$", "", v.strip(), flags=re.I)
+            out[k.strip().lower()] = val
     return out
 
 
@@ -98,7 +99,7 @@ def _shape_paths(tag: str, a: dict[str, str], res: float) -> list[tuple[list[geo
         if w <= 0 or h <= 0:
             return []
         rx, ry = a.get("rx"), a.get("ry")
-        r = _length(rx if rx is not None else ry)
+        r = max(0.0, _length(rx if rx is not None else ry))
         return [(geo.rect_path(x, y, w, h, min(r, w / 2, h / 2), "round", res), True)]
     if tag == "circle":
         r = _length(a.get("r"))
@@ -146,18 +147,19 @@ def _paint(value: str | None, opacity: float, current: str, grads: dict, notes: 
     if value is None:
         return None
     v = value.strip()
-    if v in ("none", "transparent"):
+    if v.lower() in ("none", "transparent"):
         return "none"
-    if v == "currentColor":
+    if v.lower() == "currentcolor":
         v = current
-    m = re.match(r"url\(\s*#([^)\s]+)\s*\)", v)
+    m = re.match(r"""url\(\s*['"]?#([^)'"\s]+)['"]?\s*\)""", v)
     if m:
         node = grads.get(m.group(1))
         if node is None:
             notes.add(f"gradient #{m.group(1)} not found; used the fallback colour")
             return _paint(v[m.end():].strip() or "#000000", opacity, current, grads, notes)
         return _gradient(node, opacity, current, grads, notes)
-    return v + (f"@{opacity:.3f}" if opacity < 1 else "")
+    op = max(0.0, min(1.0, float(opacity)))
+    return v + (f"@{op:.3f}" if op < 1 else "")
 
 
 def _gradient(node: ET.Element, opacity: float, current: str, grads: dict, notes: set) -> Any:
@@ -175,29 +177,33 @@ def _gradient(node: ET.Element, opacity: float, current: str, grads: dict, notes
             continue
         a = _attrs(s)
         off = a.get("offset", "0").strip()
-        t = float(off[:-1]) / 100 if off.endswith("%") else _length(off)
+        t = _length(off[:-1], 0.0) / 100.0 if off.endswith("%") else _length(off, 0.0)
         col = a.get("stop-color", "#000000")
-        if col == "currentColor":
+        if col.lower() == "currentcolor":
             col = current
-        op = _length(a.get("stop-opacity"), 1.0) * opacity
+        op = max(0.0, min(1.0, _length(a.get("stop-opacity"), 1.0) * opacity))
         stops.append([max(0.0, min(1.0, t)), col + (f"@{op:.3f}" if op < 1 else "")])
     if not stops:
         notes.add("a gradient had no stops; drew nothing for it")
         return "none"
     if node.get("gradientTransform"):
         notes.add("gradientTransform is ignored (gradient mapped to the element box)")
+
+    def frac(name: str, d: float) -> float:
+        v = node.get(name)
+        if v is None:
+            return d
+        vs = v.strip()
+        return _length(vs[:-1], d * 100.0) / 100.0 if vs.endswith("%") else _length(vs, d)
+
     if _local(node.tag) == "linearGradient":
-        def frac(name: str, d: float) -> float:
-            v = node.get(name)
-            if v is None:
-                return d
-            return float(v[:-1]) / 100 if v.strip().endswith("%") else _length(v)
         if node.get("gradientUnits") == "userSpaceOnUse":
             notes.add("userSpaceOnUse gradient approximated by its direction over the element box")
         x1, y1, x2, y2 = frac("x1", 0), frac("y1", 0), frac("x2", 1), frac("y2", 0)
         angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
         return {"type": "linear", "angle": round(angle, 2), "stops": stops}
-    return {"type": "radial", "cx": 0.5, "cy": 0.5, "r": 0.5, "stops": stops}
+    cx, cy, r = frac("cx", 0.5), frac("cy", 0.5), max(1e-3, frac("r", 0.5))
+    return {"type": "radial", "cx": round(cx, 4), "cy": round(cy, 4), "r": round(r, 4), "stops": stops}
 
 
 def convert(svg_text: str, x: float, y: float, width: float | None, height: float | None,
@@ -233,12 +239,22 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
         for k in INHERITED:
             if k in a:
                 style[k] = a[k]
-        op = opacity * _length(a.get("opacity"), 1.0)
+        op = max(0.0, min(1.0, opacity * max(0.0, min(1.0, _length(a.get("opacity"), 1.0)))))
         mm = mul(m, parse_transform(a.get("transform")))
         if tag in CONTAINERS:
             if tag == "svg" and node is not root:
                 inner_x, inner_y = _length(a.get("x")), _length(a.get("y"))
                 mm = mul(mm, (1, 0, 0, 1, inner_x, inner_y))
+                ivb = [float(v) for v in _NUM.findall(a.get("viewBox", ""))]
+                iw, ih = _length(a.get("width"), 0.0), _length(a.get("height"), 0.0)
+                if len(ivb) == 4 and ivb[2] > 0 and ivb[3] > 0:
+                    if iw > 0 and ih > 0:
+                        isc = min(iw / ivb[2], ih / ivb[3])
+                        iox = (iw - ivb[2] * isc) / 2.0
+                        ioy = (ih - ivb[3] * isc) / 2.0
+                        mm = mul(mm, (isc, 0, 0, isc, iox - ivb[0] * isc, ioy - ivb[1] * isc))
+                    elif ivb[0] or ivb[1]:
+                        mm = mul(mm, (1, 0, 0, 1, -ivb[0], -ivb[1]))
             for child in node:
                 walk(child, style, mm, op)
             return
@@ -284,14 +300,14 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
             continue
         paths = [(apply(full, pts), closed) for pts, closed in subs]
         current = style.get("color", current_color)
-        if current == "currentColor":
+        if str(current).strip().lower() == "currentcolor":
             current = current_color
-        op = float(style.get("opacity", 1))
+        op = max(0.0, min(1.0, float(style.get("opacity", 1))))
         fill_val = style.get("fill", "#000000")
-        fill = _paint(fill_val, op * _length(style.get("fill-opacity"), 1.0), current_color if fill_val == "currentColor" else current, grads, notes)
+        fill = _paint(fill_val, op * max(0.0, min(1.0, _length(style.get("fill-opacity"), 1.0))), current, grads, notes)
         stroke_val = style.get("stroke")
-        stroke = _paint(stroke_val, op * _length(style.get("stroke-opacity"), 1.0),
-                        current_color if stroke_val == "currentColor" else current, grads, notes)
+        stroke = _paint(stroke_val, op * max(0.0, min(1.0, _length(style.get("stroke-opacity"), 1.0))),
+                        current, grads, notes)
         if not any(closed for _, closed in paths) and len(paths) and fill not in (None, "none") and stroke in (None, "none"):
             paths = [(pts, True) for pts, _ in paths]
         st: dict[str, Any] = {"fill": fill if fill is not None else "none"}

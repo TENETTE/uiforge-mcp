@@ -192,11 +192,13 @@ def lerp_value(a: Any, b: Any, u: float, colors: dict, is_color: bool = False) -
     if isinstance(a, str) and isinstance(b, str) and is_color:
         ca, cb = parse_color(a, colors), parse_color(b, colors)
         aa, ab = ca[3] / 255.0, cb[3] / 255.0
-        alpha = aa + (ab - aa) * u
+        uc = max(0.0, min(1.0, u))
+        alpha = aa + (ab - aa) * uc
         if alpha <= 0:
             return to_hex((cb[0], cb[1], cb[2], 0))
-        rgb = [((ca[i] * aa) + (cb[i] * ab - ca[i] * aa) * u) / alpha for i in range(3)]
-        return to_hex(tuple(max(0, min(255, int(round(v)))) for v in rgb) + (int(round(alpha * 255)),))
+        rgb = [((ca[i] * aa) + (cb[i] * ab - ca[i] * aa) * uc) / alpha for i in range(3)]
+        alpha_byte = max(0, min(255, int(round(alpha * 255))))
+        return to_hex(tuple(max(0, min(255, int(round(v)))) for v in rgb) + (alpha_byte,))
     if isinstance(a, dict) and isinstance(b, dict) and set(a) == set(b):
         if a.get("type") != b.get("type"):
             return b if u >= 1 else a
@@ -220,7 +222,9 @@ def _is_color_property(prop: str) -> bool:
 
 
 def sample_track(track: dict, t: float, colors: dict) -> Any:
-    keys = track["keyframes"]
+    keys = track.get("keyframes") or []
+    if not keys:
+        return 0.0
     if t <= keys[0]["t"]:
         return keys[0]["value"]
     if t >= keys[-1]["t"]:
@@ -319,7 +323,7 @@ def apply_animation(canvas: dict, animation: dict, t: float, colors: dict) -> tu
             if prop in ("dx", "dy"):
                 off = offsets.setdefault(el["id"], [0.0, 0.0])
                 off[0 if prop == "dx" else 1] += float(value)
-            elif prop == "opacity":
+            elif prop in ("opacity", "style.opacity"):
                 _set_path(el, "style.opacity", max(0.0, min(1.0, float(value))))
             elif prop == "scale":
                 el["scale_x"] = el["scale_y"] = float(value)

@@ -141,46 +141,56 @@ def _vector_layer(store, r0, el: dict, frames: list[dict], theme: dict, k: float
         return None
     if isinstance(fill, dict):
         kind = str(fill.get("type", "linear")).lower()
-        raw = fill.get("stops") or fill.get("colors")
-        if kind not in ("linear", "radial") or not raw:
+        raw = fill.get("stops") or fill.get("colors") or ([fill["from"], fill["to"]] if "from" in fill and "to" in fill else None)
+        if kind not in ("linear", "radial") or not raw or len(raw) < 2:
             return None
         g = vector_geometry_box(r0, plain, st0)
         x0, y0, x1, y1 = (v * k for v in g)
         bw, bh = x1 - x0, y1 - y0
-        stops = []
+        parsed_stops: list[tuple[float, list[float]]] = []
         nst = len(raw)
         for i, item in enumerate(raw):
-            off, col = (item if isinstance(item, (list, tuple)) and len(item) == 2 and not isinstance(item[1], (int, float))
-                        else (i / (nst - 1), item))
+            if isinstance(item, dict):
+                off, col = item.get("offset", i / (nst - 1)), item.get("color")
+            elif isinstance(item, (list, tuple)) and len(item) == 2 and not isinstance(item[1], (int, float)):
+                off, col = item
+            else:
+                off, col = i / (nst - 1), item
             c = _rgb(col, colors)
             if c is None or c[3] < 1:
                 return None
-            stops += [float(off), c[0], c[1], c[2]]
+            parsed_stops.append((float(off), c))
+        parsed_stops.sort(key=lambda s: s[0])
+        stops: list[float] = []
+        for off, c in parsed_stops:
+            stops += [round(off, 4), c[0], c[1], c[2]]
         import math
         if kind == "linear":
             ang = math.radians(float(fill.get("angle", 90)))
             ca, sa = math.cos(ang), math.sin(ang)
             half = (abs(bw * ca) + abs(bh * sa)) / 2
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-            s_pt, e_pt, gt = [cx - ca * half, cy - sa * half], [cx + ca * half, cy + sa * half], 1
+            s_pt, e_pt, gt = [round(cx - ca * half, 3), round(cy - sa * half, 3)], [round(cx + ca * half, 3), round(cy + sa * half, 3)], 1
         else:
             if fill.get("circle") is None and abs(bw - bh) > 0.5:
                 return None
             cx, cy = x0 + bw * float(fill.get("cx", 0.5)), y0 + bh * float(fill.get("cy", 0.5))
             rad = max(bw, bh) * float(fill.get("r", 0.5))
-            s_pt, e_pt, gt = [cx, cy], [cx + rad, cy], 2
+            s_pt, e_pt, gt = [round(cx, 3), round(cy, 3)], [round(cx + rad, 3), round(cy, 3)], 2
         items.append({"ty": "gf", "o": {"a": 0, "k": 100}, "r": rule, "t": gt, "s": {"a": 0, "k": s_pt},
                       "e": {"a": 0, "k": e_pt}, "g": {"p": nst, "k": {"a": 0, "k": stops}}})
     elif fill is not None and not (isinstance(fill, str) and fill.strip().lower() in ("none", "")):
         cols = [_rgb(fv, colors) for fv in fills]
         if any(c is None for c in cols):
             return None
-        alpha = cols[0][3]
-        items.append({"ty": "fl", "c": _prop([c[:3] + [1] for c in cols]), "o": {"a": 0, "k": round(alpha * 100, 2)},
+        items.append({"ty": "fl", "c": _prop([c[:3] + [1] for c in cols]),
+                      "o": _prop([round(c[3] * 100, 2) for c in cols]),
                       "r": rule})
     if strokes:
         sp = strokes[0]
         c = _rgb(sp["paint"], colors)
+        if c is None:
+            return None
         if sp["align"] == "center":
             items.append({"ty": "st", "c": {"a": 0, "k": c[:3] + [1]}, "o": {"a": 0, "k": round(c[3] * 100, 2)},
                           "w": {"a": 0, "k": round(sp["width"] * k, 2)}, "lc": 2, "lj": 2})
@@ -192,7 +202,9 @@ def _vector_layer(store, r0, el: dict, frames: list[dict], theme: dict, k: float
                      for p in band if len(p) >= 3]
             group += [{"ty": "fl", "c": {"a": 0, "k": c[:3] + [1]}, "o": {"a": 0, "k": round(c[3] * 100, 2)}, "r": 1},
                       _group_tr()]
-            items = [{"ty": "gr", "it": group}] + [{"ty": "gr", "it": items + [_group_tr()]}]
+            fill_grp = {"ty": "gr", "it": items + [_group_tr()]}
+            stroke_grp = {"ty": "gr", "it": group}
+            items = [fill_grp, stroke_grp] if sp["align"] == "outside" else [stroke_grp, fill_grp]
             return _shape_layer(r0, el, frames, theme, k, items, plain, st0, wrapped=True)
     return _shape_layer(r0, el, frames, theme, k, items, plain, st0)
 
@@ -247,7 +259,7 @@ def build(store, canvas: dict, anim: dict, name: str, fps: float | None, scale: 
         bg = r0.render(include_background=True, only=set())
         image_layer(assets.add(bg), 0, 0, nm="background")
 
-    order = [el for _, els in r0.stack() for el in els]
+    order = [el for lay, els in r0.stack() if (lay is None or r0.layer_props(lay)["visible"]) for el in els]
     posed_by_id = [{e["id"]: e for e in p["elements"]} for p in poses]
     static_run: list[str] = []
 
@@ -319,6 +331,8 @@ def build(store, canvas: dict, anim: dict, name: str, fps: float | None, scale: 
 
 def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str, dict]) -> dict | None:
     """Synthesize an official dotLottie v2 State Machine JSON from canvas animations, interactions and bindings."""
+    if not anim_names:
+        return None
     interactions = canvas.get("interactions") or []
     data_map = canvas.get("data") or {}
     if not interactions and len(anim_names) < 2 and not data_map:
@@ -431,17 +445,26 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
                     "guards": [{"type": "Boolean", "inputName": in_name, "conditionType": "Equal", "compareTo": False}],
                 })
 
-    if not interactions and len(anim_names) >= 2:
+    auto_cycle = not interactions and len(anim_names) >= 2
+    cycle_order = [initial_anim] + [a for a in anim_names if a != initial_anim]
+    if auto_cycle:
         ensure_input("Numeric", "state_index", 0.0)
-        for i, aname in enumerate(anim_names):
-            nxt = anim_names[(i + 1) % len(anim_names)]
+        for i, aname in enumerate(cycle_order):
+            nxt_idx = (i + 1) % len(cycle_order)
+            nxt = cycle_order[nxt_idx]
+            guard = (
+                {"type": "Numeric", "inputName": "state_index", "conditionType": "GreaterThanOrEqual",
+                 "compareTo": float(len(cycle_order))}
+                if nxt_idx == 0 else
+                {"type": "Numeric", "inputName": "state_index", "conditionType": "Equal",
+                 "compareTo": float(nxt_idx)}
+            )
             state_transitions[aname].append({
                 "type": "Tweened",
                 "toState": nxt,
                 "duration": 0.2,
                 "easing": [0.25, 0.1, 0.25, 1.0],
-                "guards": [{"type": "Numeric", "inputName": "state_index", "conditionType": "Equal",
-                            "compareTo": float((i + 1) % len(anim_names))}],
+                "guards": [guard],
             })
         listeners.append({
             "type": "Click",
@@ -453,6 +476,10 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
     for aname in anim_names:
         meta = anim_meta.get(aname, {})
         trans = list(state_transitions.get(aname, []))
+        entry_actions: list[dict] = []
+        exit_actions: list[dict] = []
+        if auto_cycle and aname == initial_anim:
+            entry_actions.append({"type": "SetNumeric", "inputName": "state_index", "value": 0.0})
         if not meta.get("loop") and aname != initial_anim:
             listeners.append({
                 "type": "OnComplete",
@@ -460,12 +487,14 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
                 "actions": [{"type": "SetBoolean", "inputName": f"done_{aname}", "value": True}],
             })
             ensure_input("Boolean", f"done_{aname}", False)
+            entry_actions.append({"type": "SetBoolean", "inputName": f"done_{aname}", "value": False})
+            exit_actions.append({"type": "SetBoolean", "inputName": f"done_{aname}", "value": False})
             trans.append({
                 "type": "Transition",
                 "toState": initial_anim,
                 "guards": [{"type": "Boolean", "inputName": f"done_{aname}", "conditionType": "Equal", "compareTo": True}],
             })
-        states.append({
+        st_obj: dict[str, Any] = {
             "name": aname,
             "type": "PlaybackState",
             "animation": aname,
@@ -474,7 +503,12 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
             "mode": "Forward",
             "speed": 1.0,
             "transitions": trans,
-        })
+        }
+        if entry_actions:
+            st_obj["entryActions"] = entry_actions
+        if exit_actions:
+            st_obj["exitActions"] = exit_actions
+        states.append(st_obj)
 
     return {
         "initial": initial_anim,

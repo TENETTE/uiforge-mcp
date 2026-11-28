@@ -26,7 +26,8 @@ def _pascal(name: str, multiple: int) -> bytes:
 
 
 def _unicode_name(name: str) -> bytes:
-    data = struct.pack(">I", len(name)) + name.encode("utf-16-be")
+    encoded = name.encode("utf-16-be")
+    data = struct.pack(">I", len(encoded) // 2) + encoded
     data += b"\0" * (-len(data) % 4)
     return b"8BIM" + b"luni" + struct.pack(">I", len(data)) + data
 
@@ -88,7 +89,7 @@ def write_psd(path: Path, width: int, height: int, layers: list[dict], merged: I
         for channel_id, chunk in zip((-1, 0, 1, 2), encoded):
             rec += struct.pack(">hI", channel_id, len(chunk))
             pixels += chunk
-        blend = BLEND_KEYS.get(str(layer.get("blend", "normal")), b"norm")
+        blend = BLEND_KEYS.get(str(layer.get("blend", "normal")).lower(), b"norm")
         opacity = max(0, min(255, int(round(float(layer.get("opacity", 1)) * 255))))
         flags = 8 | (0 if layer.get("visible", True) else 2)
         rec += b"8BIM" + blend + struct.pack(">4B", opacity, 1 if layer.get("clip") else 0, flags, 0)
@@ -101,7 +102,10 @@ def write_psd(path: Path, width: int, height: int, layers: list[dict], merged: I
     layer_info += b"\0" * (len(layer_info) % 2)
     section = struct.pack(">I", len(layer_info)) + layer_info + struct.pack(">I", 0)
 
-    flat = np.asarray(merged.convert("RGBA"))
+    merged_rgba = merged.convert("RGBA")
+    if merged_rgba.size != (width, height):
+        merged_rgba = merged_rgba.resize((width, height), Image.LANCZOS)
+    flat = np.asarray(merged_rgba)
     flat_rows = [[_packbits_row(flat[y, :, c].tobytes()) for y in range(height)] for c in range(4)]
     with open(path, "wb") as handle:
         handle.write(b"8BPS" + struct.pack(">H", 1) + b"\0" * 6)
