@@ -1091,7 +1091,7 @@ def _ticks(c: dict, args: dict) -> dict:
                          y=round(cy + label_radius * math.sin(ang), 2), anchor="center", size=size,
                          font=a.get("label_font"), weight=a.get("label_weight"), italic=a.get("label_italic"),
                          color=a.get("label_color", a.get("color")), id=f"{base}_label{n}", group=group,
-                         layer=a.get("layer"))
+                         layer=a.get("layer"), no_l10n=True if a.get("label_no_l10n") else None)
             el, warn = st.add_element(c, "text", _prepare("text", label), checkpoint=False)
             warnings += warn
             created.append(el["id"])
@@ -1153,7 +1153,8 @@ def add_text(canvas: str, text: str, x: float, y: float, size: float | None = No
              lang: str | None = None, max_lines: int | None = None, decoration: str | None = None,
              case: str | None = None, note: str | None = None, features: list[str] | dict | None = None,
              axes: dict | None = None, paragraph_spacing: float | None = None, indent: float | None = None,
-             list: str | None = None, trim: bool | None = None, path: dict | None = None):
+             list: str | None = None, trim: bool | None = None, path: dict | None = None,
+             no_l10n: bool | None = None):
     """Add text.
 
     (x, y) is where `anchor` sits: "top-left", "center" (centre of a button), "middle-left",
@@ -1200,7 +1201,7 @@ def add_text(canvas: str, text: str, x: float, y: float, size: float | None = No
                                      clip=clip, layer=layer, lang=lang, max_lines=max_lines,
                                      decoration=decoration, case=case, note=note, features=features, axes=axes,
                                      paragraph_spacing=paragraph_spacing, indent=indent, list=list, trim=trim,
-                                     path=path))
+                                     path=path, no_l10n=no_l10n or None))
 
 
 @tool
@@ -1805,7 +1806,7 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
                show_scrollbar: bool = True, scrollbar_color: str = "#94a3b8@0.58",
                scrollbar_track: str = "#0f172a@0.5", scrollbar_width: float = 6,
                item_fill: str = "#1e293b@0.75", item_color: str = "#e2e8f0",
-               subtitle_color: str = "#94a3b8", font: str = "Inter", size: float = 13,
+               subtitle_color: str = "#cbd5e1", font: str = "Inter", size: float = 13,
                style: str | dict | None = None, fill: str | dict | None = None,
                stroke: str | dict | None = None, id: str | None = None, group: str | None = None,
                clip: str | None = None, layer: str | None = None, rotation: float = 0,
@@ -1950,7 +1951,7 @@ def _add_progress_bar_op(st: Store, c: dict, args: dict) -> dict:
         label=args.get("label"), show_value=args.get("show_value", True),
         value_format=args.get("value_format"), color=args.get("color"),
         track_color=args.get("track_color", "#0b1322@0.92"),
-        low_color=args.get("low_color", "#fb6b84"),
+        low_color=args.get("low_color"),
         low_threshold=float(args.get("low_threshold", 0.3)),
         bind_value=args.get("bind_value"), bind_max=args.get("bind_max"),
         corner=args.get("corner", "round"), radius=args.get("radius"),
@@ -2019,7 +2020,7 @@ def add_button(canvas: str, x: float, y: float, width: float = 180, height: floa
 def add_progress_bar(canvas: str, x: float, y: float, width: float = 240, height: float = 16,
                      value: float = 75.0, max_value: float = 100.0, label: str | None = None,
                      show_value: bool = True, value_format: str | None = None, color: str | None = None,
-                     track_color: str = "#0b1322@0.92", low_color: str = "#fb6b84", low_threshold: float = 0.3,
+                     track_color: str = "#0b1322@0.92", low_color: str | None = None, low_threshold: float = 0.3,
                      bind_value: str | None = None, bind_max: str | None = None, corner: str = "round",
                      radius: float | None = None, font: str = "Rajdhani",
                      id: str | None = None, group: str | None = None, layer: str | None = None):
@@ -2230,7 +2231,7 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
             rows_data.append(cur_row)
             cur_row = []
             col_cursor = 0
-        span_w = round(cell_w * span + col_gap * (span - 1), 2)
+        span_w = float(round(cell_w * span + col_gap * (span - 1)))
         cw, ch_h, top_pad = estimate_stack_child({"op": cop, **ch}, span_w)
         cur_row.append((idx, col_cursor, cop, ch, span_w, ch_h, top_pad))
         col_cursor += span
@@ -2245,7 +2246,7 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
     if avail_h is not None and args.get("equal_rows", False) and rows_data:
         fixed_row_h = max(24.0, (avail_h - row_gap * max(0, len(rows_data) - 1)) / len(rows_data))
 
-    cur_y = sy
+    cur_y = float(round(sy))
     child_results: list[dict] = []
     for row_items in rows_data:
         row_top = max(it[6] for it in row_items)
@@ -2258,12 +2259,12 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
                 ch["group"] = group
             if layer and "layer" not in ch:
                 ch["layer"] = layer
-            cx_pos = round(sx + col_i * (cell_w + col_gap), 2)
-            cy_pos = round(cur_y + row_top, 2)
+            cx_pos = float(round(sx + col_i * (cell_w + col_gap)))
+            cy_pos = float(round(cur_y + row_top))
             if cop == "add_gauge":
                 rad = min(span_w, row_h) * 0.45 if "radius" not in ch else float(ch["radius"])
-                ch.setdefault("cx", round(cx_pos + span_w * 0.5, 2))
-                ch.setdefault("cy", round(cy_pos + row_h * 0.5, 2))
+                ch.setdefault("cx", float(round(cx_pos + span_w * 0.5)))
+                ch.setdefault("cy", float(round(cy_pos + row_h * 0.5)))
                 ch.setdefault("radius", round(rad, 1))
             else:
                 ch.setdefault("x", cx_pos)
@@ -2271,9 +2272,9 @@ def _add_grid_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[flo
                 if cop != "add_toggle" and cop != "add_text":
                     ch.setdefault("width", span_w)
                 if fixed_row_h is not None and cop not in ("add_text", "add_toggle", "add_slider", "add_progress_bar"):
-                    ch.setdefault("height", round(max(24.0, fixed_row_h - row_top), 2))
+                    ch.setdefault("height", float(round(max(24.0, fixed_row_h - row_top))))
             child_results.append(_exec_batch_op(st, c, cop, ch, frame_boxes))
-        cur_y += row_top + row_h + row_gap
+        cur_y += float(round(row_top + row_h + row_gap))
     total_h = round(max(0.0, cur_y - row_gap - float(args.get("y", 0)) + pad), 2)
     return {
         "cols": cols, "rows": len(rows_data), "count": len(child_results),
@@ -2446,56 +2447,64 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
             ch["layer"] = layer
         if cop in ("add_input", "add_dropdown", "add_slider", "add_toggle", "add_scroll",
                    "add_button", "add_progress_bar", "add_slot", "add_stat_card"):
-            ch.setdefault("width", round(cw, 2))
-            ch.setdefault("height", round(ch_h, 2))
+            ch.setdefault("width", float(round(cw)))
+            ch.setdefault("height", float(round(ch_h)))
+        elif cop in ("add_grid", "add_stack", "add_split") and avail_w is not None and direction == "column":
+            ch.setdefault("width", float(round(avail_w)))
         if direction == "column":
             if (align == "stretch" or str(ch.get("width", "")).lower() in ("fill", "100%")) and avail_w is not None:
                 if cop not in ("add_toggle", "add_gauge"):
                     cw = avail_w
-                    ch["width"] = round(avail_w, 2)
+                    ch["width"] = float(round(avail_w))
             cx_pos = cur_x
             if avail_w is not None:
                 if align == "center":
                     cx_pos = cur_x + max(0.0, (avail_w - cw) * 0.5)
                 elif align == "end":
                     cx_pos = cur_x + max(0.0, avail_w - cw)
-            cy_pos = cur_y + top_pad
+            cy_pos = float(round(cur_y + top_pad))
             if cop == "add_gauge":
-                ch.setdefault("cx", round(cx_pos + cw * 0.5, 2))
-                ch.setdefault("cy", round(cy_pos + ch_h * 0.5, 2))
+                ch.setdefault("cx", float(round(cx_pos + cw * 0.5)))
+                ch.setdefault("cy", float(round(cy_pos + ch_h * 0.5)))
             elif cop == "add_text" and align == "center" and avail_w is not None and "anchor" not in ch:
-                ch["x"] = round(cur_x + avail_w * 0.5, 2)
+                ch["x"] = float(round(cur_x + avail_w * 0.5))
                 ch["anchor"] = "center"
             else:
-                ch.setdefault("x", round(cx_pos, 2))
+                ch.setdefault("x", float(round(cx_pos)))
             if cop != "add_gauge":
-                ch.setdefault("y", round(cy_pos, 2))
+                ch.setdefault("y", cy_pos)
             res = _exec_batch_op(st, c, cop, ch, frame_boxes)
             child_results.append(res)
-            cur_y = cy_pos + ch_h + eff_gap
+            realized_bottom = cy_pos + ch_h
+            if isinstance(res, dict) and isinstance(res.get("bbox"), list) and len(res["bbox"]) == 4:
+                realized_bottom = max(realized_bottom, float(res["bbox"][1]) + float(res["bbox"][3]))
+            cur_y = float(round(realized_bottom + eff_gap))
             max_x = max(max_x, cx_pos + cw)
-            max_y = max(max_y, cy_pos + ch_h)
+            max_y = max(max_y, realized_bottom)
         else:
             if (align == "stretch" or str(ch.get("height", "")).lower() in ("fill", "100%")) and avail_h is not None:
                 if cop != "add_gauge":
                     ch_h = avail_h
-                    ch["height"] = round(avail_h, 2)
-            cy_pos = cur_y + top_pad
+                    ch["height"] = float(round(avail_h))
+            cy_pos = float(round(cur_y + top_pad))
             if avail_h is not None:
                 if align == "center":
-                    cy_pos = cur_y + max(0.0, (avail_h - ch_h) * 0.5)
+                    cy_pos = float(round(cur_y + max(0.0, (avail_h - ch_h) * 0.5)))
                 elif align == "end":
-                    cy_pos = cur_y + max(0.0, avail_h - ch_h)
+                    cy_pos = float(round(cur_y + max(0.0, avail_h - ch_h)))
             if cop == "add_gauge":
-                ch.setdefault("cx", round(cur_x + cw * 0.5, 2))
-                ch.setdefault("cy", round(cy_pos + ch_h * 0.5, 2))
+                ch.setdefault("cx", float(round(cur_x + cw * 0.5)))
+                ch.setdefault("cy", float(round(cy_pos + ch_h * 0.5)))
             else:
-                ch.setdefault("x", round(cur_x, 2))
-                ch.setdefault("y", round(cy_pos, 2))
+                ch.setdefault("x", float(round(cur_x)))
+                ch.setdefault("y", cy_pos)
             res = _exec_batch_op(st, c, cop, ch, frame_boxes)
             child_results.append(res)
-            cur_x += cw + eff_gap
-            max_x = max(max_x, cur_x - eff_gap)
+            realized_right = cur_x + cw
+            if isinstance(res, dict) and isinstance(res.get("bbox"), list) and len(res["bbox"]) == 4:
+                realized_right = max(realized_right, float(res["bbox"][0]) + float(res["bbox"][2]))
+            cur_x = float(round(realized_right + eff_gap))
+            max_x = max(max_x, realized_right)
             max_y = max(max_y, cy_pos + ch_h)
     return {
         "direction": direction,
@@ -2853,7 +2862,8 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
         el, warnings = st.add_element(c, "instance", _prepare("instance", op_args), checkpoint=False)
         return _summary(st, c, el, warnings)
     if op == "boolean_elements":
-        el, warnings = _boolean(c, op_args["ids"], op_args.get("operation", "union"),
+        bool_op = op_args.get("operation") or op_args.get("op_type") or op_args.get("boolean_op") or "union"
+        el, warnings = _boolean(c, op_args["ids"], bool_op,
                                 op_args.get("id"), op_args.get("style"), op_args.get("keep_originals", False))
         return _summary(st, c, el, warnings)
     if op == "add_svg":
@@ -2951,8 +2961,14 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
                 slim.append({"boxes": r_item["boxes"]})
             elif "count" in r_item and "bbox" in r_item:
                 slim.append({"count": r_item["count"], "bbox": r_item["bbox"]})
+            elif "bindings" in r_item or ("data" in r_item and "canvas" in r_item):
+                slim.append({
+                    "op": "set_binding",
+                    "data_keys": len(r_item.get("data") or {}),
+                    "binding_count": len(r_item.get("bindings") or []),
+                })
             else:
-                slim.append({k: v for k, v in r_item.items() if k not in ("results", "interactions", "links")})
+                slim.append({k: v for k, v in r_item.items() if k not in ("results", "interactions", "links", "data", "bindings")})
         out: dict[str, Any] = {
             "canvas": c["id"], "compact": True, "op_count": len(operations),
             "element_count": len(c["elements"]), "results": slim,
@@ -4099,8 +4115,9 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
                             f"(text ~{_hex(wc['text'])} on ~{_hex(wc['bg'])}). Try text_color='{sug}'.", [el["id"]])
 
     order = {e["id"]: i for i, e in enumerate(c["elements"])}
+    from .render import PSEUDO_LANGS
     for el in texts:
-        if el.get("arc"):
+        if el.get("arc") or (language in PSEUDO_LANGS and el.get("no_l10n")):
             continue
         try:
             tb = r.element_box(el)
@@ -4401,7 +4418,7 @@ def _render_export(c: dict, scale: float, include_background: bool, ids: list[st
 
 @tool
 def export_svg(canvas: str, path: str | None = None, include_background: bool = True, state: str | None = None,
-               language: str | None = None, image_scale: float = 2):
+               language: str | None = None, image_scale: float = 2, image_format: str = "auto"):
     """Save the canvas as an editable vector SVG for Figma, Penpot, Illustrator, Inkscape or the web.
 
     Shapes (rect, ellipse, polygon, path, boolean, line, arc, ticks) keep their outlines, solid / linear /
@@ -4412,13 +4429,14 @@ def export_svg(canvas: str, path: str | None = None, include_background: bool = 
     element, so the SVG still looks like the PNG. The result lists which ids stayed vector.
     Stripes / dots / grid fills and rect side strokes stay vector too. image_scale (1-8, default 2) sets how
     sharp those embedded pictures are: 4 keeps them crisp at 400% zoom or on large prints, at a bigger file.
+    image_format: "auto" (PNG for small sprites, compact RGBA WebP for large PBR panels), "webp" or "png".
     """
     from . import svgexport
     st = store()
     c = st.get(canvas)
     st.require_glyphs(c, language)
     r = st.renderer(c, 1.0, state=state, language=language)
-    svg, report = svgexport.canvas_svg(r, include_background, image_scale)
+    svg, report = svgexport.canvas_svg(r, include_background, image_scale, image_format=image_format)
     out = _out_path(path, f"{c['id']}.svg", suffixes=(".svg",))
     out.write_text(svg, encoding="utf-8")
     result: dict = {"file": str(out), "vector": report["vector"], "embedded_as_image": report["raster"]}
@@ -4432,13 +4450,14 @@ def export_svg(canvas: str, path: str | None = None, include_background: bool = 
 @tool
 def export_web(canvases: list[str] | str, out_dir: str | None = None, layout: str = "fit",
                language: str | None = None, include_background: bool = True, image_scale: float = 2,
-               single_file: bool = False, shared_state: bool = True):
+               single_file: bool = False, shared_state: bool = True, image_format: str = "auto"):
     """Export canvases as a working website: one HTML page per canvas (the first is index.html), with
     styles.css, app.js and an assets folder - open index.html in a browser or upload the folder.
 
     single_file: true bundles ALL screens, CSS, JS, fonts and images into ONE self-contained shareable index.html!
     shared_state: true (default) syncs reactive data variables across screen navigations via sessionStorage.
     layout: "fit" scales each page to the window like a prototype; "responsive" uses pins (set_pin) as CSS anchors.
+    image_format: "auto" (PNG for small sprites, compact RGBA WebP for large PBR frames / single_file), "webp" or "png".
     """
     from . import webexport
     st = store()
@@ -4452,7 +4471,8 @@ def export_web(canvases: list[str] | str, out_dir: str | None = None, layout: st
         st.require_glyphs(c, language)
     folder = _out_dir(out_dir, f"web/{pages[0]['id']}")
     report = webexport.build(st, pages, folder, layout, language, include_background, image_scale,
-                             single_file=bool(single_file), shared_state=bool(shared_state))
+                             single_file=bool(single_file), shared_state=bool(shared_state),
+                             image_format=image_format)
     result: dict = {"folder": str(folder), "open": str(folder / "index.html"), "pages": report["pages"],
                     "embedded_as_image": report["picture"], "single_file": bool(single_file)}
     if report["notes"]:
@@ -4463,12 +4483,12 @@ def export_web(canvases: list[str] | str, out_dir: str | None = None, layout: st
 @tool
 def export_react(canvases: list[str] | str, out_dir: str | None = None, language: str | None = None,
                  include_background: bool = True, image_scale: float = 2, css: str = "css",
-                 typescript: bool = False, scaffold: bool = False):
+                 typescript: bool = False, scaffold: bool = False, image_format: str = "auto"):
     """Export canvases as React components (JSX or TypeScript TSX + CSS or Tailwind utilities) for React / Next.js / Vite:
     one <Name>.jsx/.tsx (and <Name>.css) per canvas, uiforge-runtime.js and an assets folder.
     Supports live data bindings (pass data={{hp: 40}} prop), onNavigate(canvasId, mode), onSfx(name),
     keyboard + gamepad focus navigation, hover / pressed CSS, keyframe animations and set_interaction rules.
-    css: "css" (default stylesheet per component) or "tailwind" (Tailwind utility classes on elements).
+    css: "css" (default stylesheet per component) or "tailwind" (Tailwind v4 utility classes + Vite plugin in scaffold).
     typescript: true emits typed .tsx components with <Name>Props interfaces and index.ts.
     scaffold: true also generates a runnable Vite project (package.json, vite.config, index.html, src/App.tsx)."""
     from . import webexport
@@ -4484,13 +4504,17 @@ def export_react(canvases: list[str] | str, out_dir: str | None = None, language
         st.require_glyphs(c, language)
     folder = _out_dir(out_dir, f"react/{pages[0]['id']}")
     report = webexport.build_react(st, pages, folder, language, include_background, image_scale,
-                                   css_mode=css_mode, typescript=bool(typescript), scaffold=bool(scaffold))
-    stem = Path(report["components"][0]).stem
+                                   css_mode=css_mode, typescript=bool(typescript), scaffold=bool(scaffold),
+                                   image_format=image_format)
+    first_comp = Path(report["components"][0])
+    stem = first_comp.stem
+    imp_path = f"./{first_comp.with_suffix('').as_posix()}" if scaffold else f"./{folder.name}/{stem}"
     result: dict = {"folder": str(folder), "components": report["components"],
                     "embedded_as_image": report["picture"], "css": css_mode, "typescript": bool(typescript),
-                    "usage": f"import {stem} from './{folder.name}/{stem}';"}
+                    "usage": f"import {stem} from '{imp_path}';"}
     if report.get("scaffold_files"):
         result["scaffold_files"] = report["scaffold_files"]
+        result["run"] = "npm install && npm run dev"
     if report["notes"]:
         result["notes"] = report["notes"]
     return result

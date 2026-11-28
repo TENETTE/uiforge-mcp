@@ -35,12 +35,13 @@ def _rgba(value: Any, colors: dict) -> tuple[str, float]:
 
 
 class _Doc:
-    def __init__(self) -> None:
+    def __init__(self, image_format: str = "auto") -> None:
         self.defs: list[str] = []
         self.body: list[str] = []
         self.notes: set[str] = set()
         self.raster: list[str] = []
         self.scale = RASTER_SCALE
+        self.image_format = str(image_format or "auto").lower()
         self._n = 0
 
     def uid(self, prefix: str) -> str:
@@ -342,20 +343,40 @@ def _text_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
 
 
 def _image(doc: _Doc, img, x: float, y: float, name: str, blend: str = "normal") -> None:
+    from PIL import features as _pil_feat
     scale = doc.scale
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    data = base64.b64encode(buf.getvalue()).decode("ascii")
+    fmt = getattr(doc, "image_format", "auto")
+    has_webp = bool(_pil_feat.check("webp"))
+    mime = "image/png"
+    if fmt == "webp" and has_webp:
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=90, method=4)
+        raw = buf.getvalue()
+        mime = "image/webp"
+    else:
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        raw = buf.getvalue()
+        if fmt == "auto" and has_webp and len(raw) > 200_000:
+            webp_q = 82 if len(raw) > 1_000_000 else 88
+            wbuf = io.BytesIO()
+            img.save(wbuf, format="WEBP", quality=webp_q, method=4)
+            wraw = wbuf.getvalue()
+            if len(wraw) < len(raw) * 0.85:
+                raw = wraw
+                mime = "image/webp"
+    data = base64.b64encode(raw).decode("ascii")
     style = f' style="mix-blend-mode:{blend}"' if blend not in ("normal", "erase") else ""
     doc.body.append(f'<image id="{escape(name, quote=True)}" x="{_num(x / scale)}" y="{_num(y / scale)}" '
                     f'width="{_num(img.width / scale)}" height="{_num(img.height / scale)}"{style} '
-                    f'href="data:image/png;base64,{data}"/>')
+                    f'href="data:{mime};base64,{data}"/>')
     doc.raster.append(name)
 
 
-def canvas_svg(r: Renderer, include_background: bool = True, image_scale: float = RASTER_SCALE) -> tuple[str, dict]:
+def canvas_svg(r: Renderer, include_background: bool = True, image_scale: float = RASTER_SCALE,
+               image_format: str = "auto") -> tuple[str, dict]:
     """The whole canvas as an SVG document plus a report of what stayed vector and what became pixels."""
-    doc = _Doc()
+    doc = _Doc(image_format=image_format)
     doc.scale = max(1.0, min(8.0, float(image_scale)))
     c = r.canvas
     big = r.derive(r.k * doc.scale)

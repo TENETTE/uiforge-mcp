@@ -313,16 +313,28 @@ def export_theme(format: str = "json", path: str | None = None):
                           ensure_ascii=False, indent=1)
     elif fmt in ("css", "uss"):
         lines.append(":root {")
+        root_vars: dict[str, str] = {}
         for k, v in rgba.items():
-            lines.append(f"    --color-{_ident(k, 'kebab')}: {to_hex(v) if fmt == 'css' or v[3] == 255 else f'rgba({v[0]}, {v[1]}, {v[2]}, {round(v[3] / 255, 3)})'};")
+            root_vars[f"--color-{_ident(k, 'kebab')}"] = (
+                to_hex(v) if fmt == "css" or v[3] == 255
+                else f"rgba({v[0]}, {v[1]}, {v[2]}, {round(v[3] / 255, 3)})"
+            )
         for k, v in numbers.items():
-            lines.append(f"    --{_ident(k, 'kebab')}: {v:g}px;")
+            root_vars[f"--{_ident(k, 'kebab')}"] = f"{v:g}px"
+        for var_name, val_s in root_vars.items():
+            lines.append(f"    {var_name}: {val_s};")
         lines.append("}")
         for mname, vals in modes.items():
             sel = f'[data-theme="{_ident(mname, "kebab")}"]' if fmt == "css" else f".theme-{_ident(mname, 'kebab')}"
             lines.append(sel + " {")
+            mode_vars: dict[str, str] = {}
             for k, v in vals.items():
-                lines.append(f"    --color-{_ident(k, 'kebab')}: {to_hex(v) if fmt == 'css' or v[3] == 255 else f'rgba({v[0]}, {v[1]}, {v[2]}, {round(v[3] / 255, 3)})'};")
+                mode_vars[f"--color-{_ident(k, 'kebab')}"] = (
+                    to_hex(v) if fmt == "css" or v[3] == 255
+                    else f"rgba({v[0]}, {v[1]}, {v[2]}, {round(v[3] / 255, 3)})"
+                )
+            for var_name, val_s in mode_vars.items():
+                lines.append(f"    {var_name}: {val_s};")
             lines.append("}")
         for name, ts in text_styles.items():
             lines.append(f".text-{_ident(name, 'kebab')} {{")
@@ -534,12 +546,13 @@ def set_binding(canvas: str, data: dict | None = None, target: str | None = None
                 raise ValueError('data must be a JSON object like {"hp": 75, "max_hp": 100}')
             cur = dict(c.get("data") or {})
             for k, v in parsed.items():
-                if not str(k).isidentifier() or str(k).startswith("_"):
-                    raise ValueError(f"data variable '{k}' must be a plain identifier (letters, digits, _)")
                 if v is None:
                     cur.pop(k, None)
-                else:
-                    cur[str(k)] = v
+                    cur.pop(str(k), None)
+                    continue
+                if not str(k).isidentifier() or str(k).startswith("_"):
+                    raise ValueError(f"data variable '{k}' must be a plain identifier (letters, digits, _)")
+                cur[str(k)] = v
             if cur:
                 c["data"] = cur
             else:
@@ -804,24 +817,31 @@ def _anchor_axis(pin: str, a0: float, a1: float, size: float) -> tuple[float, fl
     return 0.0, 0.0, a0, a1
 
 
-def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors: dict) -> Path:
+def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors: dict,
+                 controller_file: str | None = None, shared_fonts_res: str | None = None) -> Path:
     res = res.rstrip("/")
+    fonts_res = shared_fonts_res.rstrip("/") if shared_fonts_res else res
     ext_lines, body = [], []
     ids: dict[str, str] = {}
     n = 0
 
-    def ext(kind: str, path: str) -> str:
+    def ext(kind: str, path: str, base_res: str | None = None) -> str:
         nonlocal n
-        if path not in ids:
+        full_path = f"{(base_res or res).rstrip('/')}/{path}"
+        if full_path not in ids:
             n += 1
-            ids[path] = f"{n}_{kind[:4].lower()}"
-            ext_lines.append(f'[ext_resource type="{kind}" path="{res}/{path}" id="{ids[path]}"]')
-        return ids[path]
+            ids[full_path] = f"{n}_{kind[:4].lower()}"
+            ext_lines.append(f'[ext_resource type="{kind}" path="{full_path}" id="{ids[full_path]}"]')
+        return ids[full_path]
 
     W, H = float(c["width"]), float(c["height"])
-    body += [f'[node name="{_ident_node(name)}" type="Control"]', "layout_mode = 3", "anchors_preset = 15",
-             "anchor_right = 1.0", "anchor_bottom = 1.0", "grow_horizontal = 2", "grow_vertical = 2",
-             "mouse_filter = 2", ""]
+    root_lines = [f'[node name="{_ident_node(name)}" type="Control"]', "layout_mode = 3", "anchors_preset = 15",
+                  "anchor_right = 1.0", "anchor_bottom = 1.0", "grow_horizontal = 2", "grow_vertical = 2",
+                  "mouse_filter = 2"]
+    if controller_file:
+        ctrl_id = ext("Script", controller_file, res)
+        root_lines.append(f'script = ExtResource("{ctrl_id}")')
+    body += root_lines + [""]
     for node in nodes:
         x0, y0, x1, y1 = node["box"]
         pin = node["pin"]
@@ -949,7 +969,7 @@ def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors
                 props.append(f"theme_override_constants/shadow_offset_x = {int(round(t['shadow']['dx']))}")
                 props.append(f"theme_override_constants/shadow_offset_y = {int(round(t['shadow']['dy']))}")
             if node.get("font_file"):
-                props.append(f'theme_override_fonts/font = ExtResource("{ext("FontFile", node["font_file"])}")')
+                props.append(f'theme_override_fonts/font = ExtResource("{ext("FontFile", node["font_file"], fonts_res)}")')
             props.append(f"theme_override_font_sizes/font_size = {int(round(t['size']))}")
             props.append(f"text = {json.dumps(t['text'], ensure_ascii=False)}")
             props.append(f"horizontal_alignment = {({'left': 0, 'center': 1, 'right': 2}).get(t['align'], 0)}")
@@ -1297,16 +1317,52 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
                 f'\t\tf_{i}.focus_neighbor_top = NodePath("../{prv}")',
             ]
         lines.append(f'\tif get_node_or_null("{valid_focus[0]}") is Control: get_node("{valid_focus[0]}").grab_focus()')
+    el_group = {e["id"]: e.get("group") for e in c.get("elements", [])}
+
+    def _resolve_godot_click_target(rid: str) -> str | None:
+        if rid in node_ids:
+            return node_ids[rid]
+        if not rid.startswith("group:"):
+            return None
+        gname = rid[6:]
+        gslug = slugify(gname, "piece")
+        cands = []
+        for nd in nodes:
+            nid_raw = nd["id"]
+            belongs = (
+                nid_raw == gslug
+                or (nd.get("el") or {}).get("group") == gname
+                or el_group.get(nid_raw) == gname
+                or any(el_group.get(mid) == gname for mid in (nd.get("members") or []))
+            )
+            if not belongs:
+                continue
+            bx = nd["box"]
+            area = max(0.0, (bx[2] - bx[0]) * (bx[3] - bx[1]))
+            non_text = 1 if nd["kind"] != "text" else 0
+            is_bg = 1 if nid_raw.endswith(("_bg", "_track")) else 0
+            cands.append((non_text, area, is_bg, node_ids[nid_raw]))
+        if not cands:
+            return node_ids.get(gslug)
+        cands.sort(reverse=True)
+        return cands[0][3]
+
+    declared_click: set[str] = set()
     for rule in ix:
         rid = rule["id"]
-        target_node = node_ids.get(rid) or (node_ids.get(slugify(rid[6:], "piece")) if rid.startswith("group:") else None)
+        target_node = _resolve_godot_click_target(rid)
         if rule["trigger"] == "click" and target_node:
-            lines += [
-                f'\tvar n_{_ident_node(target_node)} := get_node_or_null("{target_node}")',
-                f"\tif n_{_ident_node(target_node)} is Control:",
-                f"\t\tn_{_ident_node(target_node)}.mouse_filter = Control.MOUSE_FILTER_STOP",
-                f'\t\tn_{_ident_node(target_node)}.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _run_rule({json.dumps(rule, ensure_ascii=False)}))',
-            ]
+            vname = f"n_{_ident_node(target_node)}"
+            if vname not in declared_click:
+                declared_click.add(vname)
+                lines += [
+                    f'\tvar {vname} := get_node_or_null("{target_node}")',
+                    f"\tif {vname} is Control:",
+                    f"\t\t{vname}.mouse_filter = Control.MOUSE_FILTER_STOP",
+                ]
+            lines.append(
+                f'\tif {vname} is Control: {vname}.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _run_rule({json.dumps(rule, ensure_ascii=False)}))'
+            )
     for n in inputs:
         nid = _ident_node(n["id"])
         bkey = n["el"].get("bind") or n["id"]
@@ -1889,33 +1945,10 @@ if __name__ == "__main__":
     return out
 
 
-@tool
-def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: str | None = None,
-                  scale: float = 1, bake_text: bool = False, language: str | None = None,
-                  godot_res_path: str | None = None, unreal_content_path: str = "/Game/UI/Generated"):
-    """Turn a screen mockup into a real engine or native desktop UI: image pieces + scene/view/script
-    rebuilding the layout with native text, Input, Scroll, Slider, Toggle, Dropdown widgets and responsive pins.
-    When the canvas has interactions, data bindings or focus_order, also emits a ready controller/ViewModel.
-
-    engine:
-      Game engines:
-        - "godot"      (.tscn with LineEdit/ScrollContainer/HSlider/CheckButton/OptionButton + _controller.gd)
-        - "roblox"     (LocalScript with ScreenGui + TextBox/ScrollingFrame/controls)
-        - "unity"      (UI Toolkit .uxml + .uss with TextField/ScrollView/Slider/Toggle/DropdownField + Controller.cs)
-        - "unity-ugui" (C# uGUI Canvas / RectTransform / InputField / ScrollRect / Slider / Toggle / Dropdown builder)
-        - "unreal"     (UE 5.5-5.8 Python UMG WidgetBlueprint builder with CanvasPanel/Image 9-slice/TextBlock/EditableTextBox/ScrollBox/Slider/CheckBox/ComboBoxString)
-      C# / .NET & C++ desktop UI frameworks:
-        - "wpf"        (C# .NET Framework 4.8 & .NET 8/9 WPF .xaml + .xaml.cs + INotifyPropertyChanged ViewModel)
-        - "avalonia"   (Cross-platform .NET 8/9 Avalonia .axaml + .axaml.cs + ViewModel)
-        - "winui"      (Windows App SDK / WinUI 3 .xaml + .xaml.cs + ViewModel)
-        - "qt-qml"     (C++ Qt 6 Quick .qml with TextField, ScrollView, Slider, Switch, ComboBox)
-        - "imgui"      (C++17 Dear ImGui self-contained _ui.hpp header with State struct & all native widgets)
-      Generic:
-        - "json"       (pieces + layout JSON only)
-    Pieces: every element group becomes one image (so group each widget), ungrouped elements one image
-    each. Text and interactive widgets stay native unless bake_text=true (text only). Pieces pinned
-    "stretch" get 9-slice margins when their centre allows it. scale: export pieces at 2x for high-DPI.
-    """
+def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, name: str | None = None,
+                        scale: float = 1, bake_text: bool = False, language: str | None = None,
+                        godot_res_path: str | None = None, unreal_content_path: str = "/Game/UI/Generated",
+                        shared_fonts_dir: Path | None = None, shared_fonts_res: str | None = None):
     from .desktop_export import DESKTOP_ENGINES, write_desktop
     st = store()
     c = st.get(canvas)
@@ -1930,6 +1963,9 @@ def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: st
     nodes, warnings = _pieces(c, scale, bake_text, language)
     colors = st.renderer(c).colors
     fonts_copied = []
+    font_target_dir = shared_fonts_dir if shared_fonts_dir is not None else folder
+    if shared_fonts_dir is not None:
+        shared_fonts_dir.mkdir(parents=True, exist_ok=True)
     for node in nodes:
         if node["kind"] == "image":
             node["file"] = f"{node['id']}.png"
@@ -1946,9 +1982,10 @@ def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: st
         elif node["kind"] == "text":
             src = node["info"].get("_font_path")
             if src and Path(src).is_file():
-                dst = folder / Path(src).name
+                dst = font_target_dir / Path(src).name
                 if not dst.exists():
                     shutil.copyfile(src, dst)
+                if dst.name not in fonts_copied:
                     fonts_copied.append(dst.name)
                 node["font_file"] = dst.name
     layout = {"canvas": {"id": c["id"], "width": c["width"], "height": c["height"]}, "scale": scale,
@@ -1968,9 +2005,13 @@ def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: st
     files = [f"{base}.screen.json"]
     nxt = "Use the pieces and layout JSON in your engine."
     if engine == "godot":
-        out = _write_godot(c, nodes, folder, godot_res_path or f"res://ui/{base}", base, colors)
-        files.append(out.name)
         ctrl = _write_godot_controller(c, nodes, folder, base, colors=colors)
+        out = _write_godot(
+            c, nodes, folder, godot_res_path or f"res://ui/{base}", base, colors,
+            controller_file=ctrl.name if ctrl else None,
+            shared_fonts_res=shared_fonts_res,
+        )
+        files.append(out.name)
         if ctrl:
             files.append(ctrl.name)
         nxt = (f"Copy the folder to {godot_res_path or f'res://ui/{base}'} in your Godot 4 project and instance "
@@ -2020,6 +2061,39 @@ def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: st
     if warnings:
         result["warnings"] = sorted(set(warnings))[:10]
     return result
+
+
+@tool
+def export_screen(canvas: str, engine: str, out_dir: str | None = None, name: str | None = None,
+                  scale: float = 1, bake_text: bool = False, language: str | None = None,
+                  godot_res_path: str | None = None, unreal_content_path: str = "/Game/UI/Generated"):
+    """Turn a screen mockup into a real engine or native desktop UI: image pieces + scene/view/script
+    rebuilding the layout with native text, Input, Scroll, Slider, Toggle, Dropdown widgets and responsive pins.
+    When the canvas has interactions, data bindings or focus_order, also emits a ready controller/ViewModel.
+
+    engine:
+      Game engines:
+        - "godot"      (.tscn with LineEdit/ScrollContainer/HSlider/CheckButton/OptionButton + _controller.gd)
+        - "roblox"     (LocalScript with ScreenGui + TextBox/ScrollingFrame/controls)
+        - "unity"      (UI Toolkit .uxml + .uss with TextField/ScrollView/Slider/Toggle/DropdownField + Controller.cs)
+        - "unity-ugui" (C# uGUI Canvas / RectTransform / InputField / ScrollRect / Slider / Toggle / Dropdown builder)
+        - "unreal"     (UE 5.5-5.8 Python UMG WidgetBlueprint builder with CanvasPanel/Image 9-slice/TextBlock/EditableTextBox/ScrollBox/Slider/CheckBox/ComboBoxString)
+      C# / .NET & C++ desktop UI frameworks:
+        - "wpf"        (C# .NET Framework 4.8 & .NET 8/9 WPF .xaml + .xaml.cs + INotifyPropertyChanged ViewModel)
+        - "avalonia"   (Cross-platform .NET 8/9 Avalonia .axaml + .axaml.cs + ViewModel)
+        - "winui"      (Windows App SDK / WinUI 3 .xaml + .xaml.cs + ViewModel)
+        - "qt-qml"     (C++ Qt 6 Quick .qml with TextField, ScrollView, Slider, Switch, ComboBox)
+        - "imgui"      (C++17 Dear ImGui self-contained _ui.hpp header with State struct & all native widgets)
+      Generic:
+        - "json"       (pieces + layout JSON only)
+    Pieces: every element group becomes one image (so group each widget), ungrouped elements one image
+    each. Text and interactive widgets stay native unless bake_text=true (text only). Pieces pinned
+    "stretch" get 9-slice margins when their centre allows it. scale: export pieces at 2x for high-DPI.
+    """
+    return _export_screen_impl(
+        canvas, engine, out_dir=out_dir, name=name, scale=scale, bake_text=bake_text,
+        language=language, godot_res_path=godot_res_path, unreal_content_path=unreal_content_path,
+    )
 
 
 @tool
@@ -2185,16 +2259,20 @@ def export_project(canvases: list[str] | str, engine: str = "godot", out_dir: st
     for c in c_list:
         sid = slugify(c["id"], "screen")
         s_folder = screens_dir / sid
-        res = export_screen(
+        use_shared_fonts = (eng == "godot")
+        res = _export_screen_impl(
             c["id"], engine=eng, out_dir=str(s_folder), name=sid, scale=scale,
             language=language, godot_res_path=f"{godot_res_path.rstrip('/')}/screens/{sid}",
+            shared_fonts_dir=fonts_dir if use_shared_fonts else None,
+            shared_fonts_res=f"{godot_res_path.rstrip('/')}/fonts" if use_shared_fonts else None,
         )
         # Deduplicate copied fonts into shared root/fonts/
         for fname in res.get("fonts_copied") or []:
-            src_f = s_folder / fname
-            dst_f = fonts_dir / fname
-            if src_f.is_file() and not dst_f.exists():
-                shutil.copyfile(src_f, dst_f)
+            if not use_shared_fonts:
+                src_f = s_folder / fname
+                dst_f = fonts_dir / fname
+                if src_f.is_file() and not dst_f.exists():
+                    shutil.copyfile(src_f, dst_f)
             shared_fonts.add(fname)
         exported_screens[c["id"]] = res
 

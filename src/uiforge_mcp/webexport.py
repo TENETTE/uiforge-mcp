@@ -42,8 +42,11 @@ def _ident(text: str) -> str:
 
 
 class _Ctx:
-    def __init__(self, r, theme: dict, out: Path, scale: float) -> None:
+    def __init__(self, r, theme: dict, out: Path, scale: float, image_format: str = "auto",
+                 single_file: bool = False) -> None:
         self.r, self.theme, self.out, self.scale = r, theme, out, scale
+        self.image_format = str(image_format or "auto").lower()
+        self.single_file = bool(single_file)
         self.colors = r.colors
         self.notes: set[str] = set()
         self.raster: list[str] = []
@@ -796,6 +799,36 @@ def _state_fallback_diff(ctx: _Ctx, base_el: dict, new_el: dict, state: str) -> 
     return diff
 
 
+def _save_raster_asset(img, assets_dir: Path, stem: str, image_format: str = "auto",
+                       prefer_compact: bool = False) -> str:
+    """Save a rasterized RGBA asset choosing optimal PNG or WebP encoding to avoid multi-MB bloat."""
+    import io
+    from PIL import features as _pil_feat
+
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    fmt = str(image_format or "auto").lower()
+    has_webp = bool(_pil_feat.check("webp"))
+    if fmt == "webp" and has_webp:
+        name = f"{stem}.webp"
+        img.save(assets_dir / name, format="WEBP", quality=90, method=4)
+        return name
+    png_buf = io.BytesIO()
+    img.save(png_buf, format="PNG", optimize=True)
+    png_bytes = png_buf.getvalue()
+    if fmt == "auto" and has_webp and (prefer_compact or len(png_bytes) > 200_000):
+        webp_q = 82 if (prefer_compact or len(png_bytes) > 1_000_000) else 88
+        webp_buf = io.BytesIO()
+        img.save(webp_buf, format="WEBP", quality=webp_q, method=4)
+        webp_bytes = webp_buf.getvalue()
+        if len(webp_bytes) < len(png_bytes) * 0.85:
+            name = f"{stem}.webp"
+            (assets_dir / name).write_bytes(webp_bytes)
+            return name
+    name = f"{stem}.png"
+    (assets_dir / name).write_bytes(png_bytes)
+    return name
+
+
 def _picture(ctx: _Ctx, el: dict, big, beneath: list[str], include_background: bool) -> tuple[str, dict] | None:
     st = ctx.r._nums(resolve_style(el.get("style"), ctx.theme))
     result = big.render_element(el)
@@ -810,9 +843,8 @@ def _picture(ctx: _Ctx, el: dict, big, beneath: list[str], include_background: b
         patch.putalpha(ImageChops.multiply(patch.getchannel("A"), foot))
         img = patch
     assets = ctx.out / "assets"
-    assets.mkdir(parents=True, exist_ok=True)
-    name = f"{_ident(ctx.r.canvas['id'])}-{_ident(el['id'])}.png"
-    img.save(assets / name, optimize=True)
+    stem = f"{_ident(ctx.r.canvas['id'])}-{_ident(el['id'])}"
+    name = _save_raster_asset(img, assets, stem, image_format=ctx.image_format, prefer_compact=ctx.single_file)
     ctx.raster.append(el["id"])
     s = ctx.scale
     css = _box_css(px0 / s, py0 / s, img.width / s, img.height / s)
@@ -911,24 +943,31 @@ def _keyframes(ctx: _Ctx, canvas: dict, name: str, anim: dict, ids: set[str],
 
 
 def build(store, canvases: list[dict], out: Path, layout: str, language: str | None, include_background: bool,
-          image_scale: float, single_file: bool = False, shared_state: bool = True) -> dict:
+          image_scale: float, single_file: bool = False, shared_state: bool = True,
+          image_format: str = "auto") -> dict:
     out.mkdir(parents=True, exist_ok=True)
     pages = {c["id"]: ("index.html" if i == 0 else f"{_ident(c['id'])}.html") for i, c in enumerate(canvases)}
     theme = store.theme
     css_rules: list[str] = []
     all_fonts: dict[str, tuple[str, int, bool]] = {}
     report = {"pages": [], "picture": [], "notes": set()}
-    root = [f"--color-{_ident(k)}:{_hex(v, theme)}" for k, v in theme.get("colors", {}).items()]
-    css_rules.append(":root{" + ";".join(root) + "}")
+    root_map: dict[str, str] = {}
+    for k, v in theme.get("colors", {}).items():
+        root_map[f"--color-{_ident(k)}"] = _hex(v, theme)
+    css_rules.append(":root{" + ";".join(f"{k}:{v}" for k, v in root_map.items()) + "}")
     for mode, vals in (theme.get("modes") or {}).items():
-        decl = [f"--color-{_ident(k)}:{_hex(v, {**theme.get('colors', {}), **vals})}" for k, v in vals.items()
-                if not isinstance(v, (int, float))]
-        if decl:
-            css_rules.append(f'[data-theme="{_ident(mode)}"]{{' + ";".join(decl) + "}")
+        decl_map: dict[str, str] = {}
+        merged_cols = {**theme.get("colors", {}), **vals}
+        for k, v in vals.items():
+            if not isinstance(v, (int, float)):
+                decl_map[f"--color-{_ident(k)}"] = _hex(v, merged_cols)
+        if decl_map:
+            css_rules.append(f'[data-theme="{_ident(mode)}"]{{' + ";".join(f"{k}:{v}" for k, v in decl_map.items()) + "}")
     for c in canvases:
         r = store.renderer(c, 1.0, language=language)
         big = r.derive(max(1.0, min(8.0, image_scale)))
-        ctx = _Ctx(r, theme, out, max(1.0, min(8.0, image_scale)))
+        ctx = _Ctx(r, theme, out, max(1.0, min(8.0, image_scale)),
+                   image_format=image_format, single_file=bool(single_file))
         svg_doc = svgexport._Doc()
         W, H = float(c["width"]), float(c["height"])
         links = c.get("links") or {}
@@ -977,9 +1016,9 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                 img = big.render(include_background=False, only=ids)
                 bbox = img.getchannel("A").getbbox()
                 if bbox:
-                    (out / "assets").mkdir(parents=True, exist_ok=True)
-                    name = f"{_ident(c['id'])}-layer-{_ident(props['name'])}.png"
-                    img.crop(bbox).save(out / "assets" / name, optimize=True)
+                    stem = f"{_ident(c['id'])}-layer-{_ident(props['name'])}"
+                    name = _save_raster_asset(img.crop(bbox), out / "assets", stem,
+                                              image_format=ctx.image_format, prefer_compact=ctx.single_file)
                     s = ctx.scale
                     body.append(f'<img class="el" alt="" src="assets/{name}" style="{_css_decl(_box_css(bbox[0] / s, bbox[1] / s, (bbox[2] - bbox[0]) / s, (bbox[3] - bbox[1]) / s))}">')
                     report["picture"].append(f"{c['id']}:layer:{props['name']}")
@@ -1151,9 +1190,9 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                 if p_bg:
                     bg_css = f"background:{p_bg};"
                 else:
-                    (out / "assets").mkdir(parents=True, exist_ok=True)
-                    name = f"{_ident(c['id'])}-background.png"
-                    big.render(include_background=True, only=set()).save(out / "assets" / name, optimize=True)
+                    stem = f"{_ident(c['id'])}-background"
+                    name = _save_raster_asset(big.render(include_background=True, only=set()), out / "assets", stem,
+                                              image_format=ctx.image_format, prefer_compact=ctx.single_file)
                     bg_css = f"background:url(assets/{name}) center/cover;"
         size = (f"width:{_n(W)}px;height:{_n(H)}px" if layout == "fit"
                 else f"width:100vw;min-height:max(100vh,{_n(H)}px)")
@@ -1751,10 +1790,11 @@ def to_jsx(body: str, tailwind: bool = False) -> tuple[str, dict, list[str]]:
 
 def build_react(store, canvases: list[dict], out: Path, language: str | None, include_background: bool,
                 image_scale: float, css_mode: str = "css", typescript: bool = False,
-                scaffold: bool = False) -> dict:
+                scaffold: bool = False, image_format: str = "auto") -> dict:
     comp_dir = (out / "src") if scaffold else out
     comp_dir.mkdir(parents=True, exist_ok=True)
-    report = build(store, canvases, comp_dir, "fit", language, include_background, image_scale)
+    report = build(store, canvases, comp_dir, "fit", language, include_background, image_scale,
+                   image_format=image_format)
     tailwind = css_mode == "tailwind"
     ext = "tsx" if typescript else "jsx"
     used: set[str] = set()
@@ -1780,7 +1820,9 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
         lines += [f"const SVG_{i} = {json.dumps(s, ensure_ascii=False)};" for i, s in enumerate(svgs)]
         page_cls = f"page relative overflow-hidden {cls}" if tailwind else f"page {cls}"
         if typescript:
-            data_fields = "".join(f"  {k}?: any;\n" for k in (c.get("data") or {}).keys())
+            def _ts_prop_key(k: str) -> str:
+                return k if (k.isidentifier() and not k.startswith("_")) else json.dumps(k)
+            data_fields = "".join(f"  {_ts_prop_key(str(k))}?: any;\n" for k in (c.get("data") or {}).keys())
             data_ty = f"{{\n{data_fields}  [key: string]: any;\n}}" if data_fields else "Record<string, any>"
             lines += ["", f"export interface {name}Props {{",
                       "  onNavigate?: (target: string, mode: string) => void;",
@@ -1811,8 +1853,14 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
         components.append(f"{name}.{ext}")
     (comp_dir / "app.js").unlink(missing_ok=True)
     css = (comp_dir / "styles.css").read_text(encoding="utf-8")
-    css = "\n".join(line for line in css.splitlines() if not line.startswith(("html,body", "body.fit", "@view-transition")))
-    (comp_dir / "styles.css").write_text(css + "\n", encoding="utf-8")
+    css_lines = [line for line in css.splitlines() if not line.startswith(("html,body", "body.fit", "@view-transition"))]
+    if tailwind:
+        theme_lines = [ln for ln in css_lines if ln.startswith((":root{", "[data-theme="))]
+        base_lines = [ln for ln in css_lines if ln not in theme_lines]
+        css_out = '@import "tailwindcss";\n' + "\n".join(theme_lines) + "\n@layer base {\n" + "\n".join(base_lines) + "\n}\n"
+    else:
+        css_out = "\n".join(css_lines) + "\n"
+    (comp_dir / "styles.css").write_text(css_out, encoding="utf-8")
     runtime_esm = RUNTIME_JS.replace("function uiforgeApplyData", "export function uiforgeApplyData").replace(
         "function uiforgeAttach", "export function uiforgeAttach")
     (comp_dir / "uiforge-runtime.js").write_text(runtime_esm, encoding="utf-8")
@@ -1826,6 +1874,7 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
             "  defaults?: Record<string, any>;\n"
             "  bindings?: Array<{ id: string; prop: string; js: string }>;\n"
             "  templates?: Record<string, string>;\n"
+            "  stateTargets?: Record<string, string[]>;\n"
             "  sharedState?: boolean;\n"
             "}\n"
             "export function uiforgeApplyData(\n"
@@ -1867,15 +1916,20 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
             "devDependencies": {
                 "@vitejs/plugin-react": "^4.3.0",
                 "vite": "^6.0.0",
+                **({"tailwindcss": "^4.0.0", "@tailwindcss/vite": "^4.0.0"} if tailwind else {}),
                 **({"typescript": "^5.7.0", "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0"} if typescript else {}),
             },
         }
         (out / "package.json").write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
-        (out / f"vite.config.{'ts' if typescript else 'js'}").write_text(
+        vite_cfg = (
+            "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\n"
+            "import tailwindcss from '@tailwindcss/vite';\n\n"
+            "export default defineConfig({ plugins: [react(), tailwindcss()] });\n"
+        ) if tailwind else (
             "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\n\n"
-            "export default defineConfig({ plugins: [react()] });\n",
-            encoding="utf-8",
+            "export default defineConfig({ plugins: [react()] });\n"
         )
+        (out / f"vite.config.{'ts' if typescript else 'js'}").write_text(vite_cfg, encoding="utf-8")
         if typescript:
             (out / "tsconfig.json").write_text(json.dumps({
                 "compilerOptions": {
@@ -1911,13 +1965,14 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
         (comp_dir / f"App.{ext}").write_text(app_code, encoding="utf-8")
         (comp_dir / f"main.{ext}").write_text(
             "import { StrictMode } from 'react';\nimport { createRoot } from 'react-dom/client';\n"
-            "import App from './App';\n\n"
+            "import './styles.css';\nimport App from './App';\n\n"
             f"createRoot(document.getElementById('root'){'!' if typescript else ''}).render(<StrictMode><App /></StrictMode>);\n",
             encoding="utf-8",
         )
         scaffold_files = ["package.json", f"vite.config.{'ts' if typescript else 'js'}", "index.html",
                           f"src/App.{ext}", f"src/main.{ext}"]
-    out_rep = {"components": components, "picture": report["picture"], "notes": report["notes"]}
+    reported_components = [f"src/{c}" for c in components] if scaffold else components
+    out_rep = {"components": reported_components, "picture": report["picture"], "notes": report["notes"]}
     if scaffold_files:
         out_rep["scaffold_files"] = scaffold_files
     return out_rep

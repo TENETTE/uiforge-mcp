@@ -71,6 +71,39 @@ def _mix_hex(c1: str, c2: str, t: float, theme_colors: dict | None = None) -> st
         return c1
 
 
+def _upper_keep_placeholders(text: str) -> str:
+    """Uppercase static label copy while preserving {placeholder} variable names verbatim."""
+    return re.sub(r"(\{[^{}]+\})|([^{}]+)", lambda m: m.group(1) if m.group(1) else m.group(2).upper(), str(text))
+
+
+def _tok(tc: dict, key: str, fallback: str) -> str:
+    """Prefer a live $token reference when defined in the active theme so restyle/modes reach widgets."""
+    return f"${key}" if (tc and key in tc) else fallback
+
+
+def _safe_fg(preferred: str, bg_ref: str, tc: dict | None = None, min_ratio: float = 5.0) -> str:
+    """Ensure foreground text color meets WCAG AA contrast (>= min_ratio) on bg_ref while keeping $tokens."""
+    tc_map = tc or {}
+    try:
+        if _wcag_ratio(preferred, bg_ref, tc_map) >= min_ratio:
+            return preferred
+        target = "#f8fafc" if _wcag_ratio("#f8fafc", bg_ref, tc_map) >= _wcag_ratio("#060b14", bg_ref, tc_map) else "#060b14"
+        for step in (0.25, 0.45, 0.65, 0.85, 1.0):
+            cand = _mix_hex(preferred, target, step, tc_map)
+            if _wcag_ratio(cand, bg_ref, tc_map) >= min_ratio:
+                return cand
+        return target
+    except Exception:
+        return preferred
+
+
+def _validate_ident(name: str, param: str) -> str:
+    s = str(name).strip()
+    if not s.isidentifier() or s.startswith("_"):
+        raise ValueError(f"{param} '{name}' must be a plain identifier (letters, digits, _)")
+    return s
+
+
 def button_operations(
     x: float,
     y: float,
@@ -115,50 +148,61 @@ def button_operations(
     else:
         eff_rad = round(float(radius))
 
-    acc = accent or (
-        "#be123c" if var == "danger" else
+    acc_ref = accent or (
+        _tok(tc, "danger", "#be123c") if var == "danger" else
         "#f59e0b" if var == "gold" else
-        tc.get("primary") or ("#22d3ee" if sp == "scifi" else "#3b82f6")
+        _tok(tc, "primary", "#22d3ee" if sp == "scifi" else "#3b82f6")
     )
+    acc = acc_ref
     if var in ("primary", "danger", "gold"):
-        # Pick ink maximizing WCAG contrast and ensure gradient stops stay >= 4.8:1
+        # Pick ink maximizing WCAG contrast and guarantee EVERY gradient stop behind the label stays >= 5.2:1
         text_col = _contrast_ink(acc, tc)
-        if text_col == "#f8fafc" and _wcag_ratio("#f8fafc", acc, tc) < 4.8:
-            for step in (0.18, 0.32, 0.45):
-                cand = _mix_hex(acc, "#060b14", step, tc)
-                if _wcag_ratio("#f8fafc", cand, tc) >= 4.8:
-                    acc = cand
-                    break
-        elif text_col == "#060b14" and _wcag_ratio("#060b14", acc, tc) < 4.8:
-            for step in (0.16, 0.28, 0.42):
-                cand = _mix_hex(acc, "#ffffff", step, tc)
-                if _wcag_ratio("#060b14", cand, tc) >= 4.8:
-                    acc = cand
-                    break
-        acc_hi = _mix_hex(acc, "#ffffff", 0.14 if text_col == "#f8fafc" else 0.22, tc)
-        acc_lo = _mix_hex(acc, "#060b14", 0.36 if text_col == "#f8fafc" else 0.20, tc)
+        if text_col == "#f8fafc":
+            hi_mix, lo_mix = 0.08, 0.34
+            acc_hi = _mix_hex(acc, "#ffffff", hi_mix, tc)
+            if _wcag_ratio("#f8fafc", acc_hi, tc) < 5.2:
+                for step in (0.14, 0.26, 0.38, 0.50, 0.62, 0.74):
+                    cand = _mix_hex(acc, "#060b14", step, tc)
+                    cand_hi = _mix_hex(cand, "#ffffff", hi_mix, tc)
+                    if _wcag_ratio("#f8fafc", cand_hi, tc) >= 5.2:
+                        acc = cand
+                        acc_hi = cand_hi
+                        break
+            acc_lo = _mix_hex(acc, "#060b14", lo_mix, tc)
+            if "text" in tc and _wcag_ratio("$text", acc_hi, tc) >= 5.2:
+                text_col = "$text"
+        else:
+            hi_mix, lo_mix = 0.22, 0.14
+            acc_lo = _mix_hex(acc, "#060b14", lo_mix, tc)
+            if _wcag_ratio("#060b14", acc_lo, tc) < 5.2:
+                for step in (0.14, 0.26, 0.38, 0.50, 0.62):
+                    cand = _mix_hex(acc, "#ffffff", step, tc)
+                    cand_lo = _mix_hex(cand, "#060b14", lo_mix, tc)
+                    if _wcag_ratio("#060b14", cand_lo, tc) >= 5.2:
+                        acc = cand
+                        acc_lo = cand_lo
+                        break
+            acc_hi = _mix_hex(acc, "#ffffff", hi_mix, tc)
         body_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, acc_hi], [0.55, acc], [1, acc_lo]]}
         stroke_col = f"{acc_hi}@0.85"
-        hover_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, _mix_hex(acc, "#ffffff", 0.28, tc)], [1, acc]]}
+        hover_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, _mix_hex(acc, "#ffffff", 0.22, tc)], [1, acc]]}
         press_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, acc_lo], [1, _mix_hex(acc, "#020617", 0.55, tc)]]}
-        glow_col = f"{acc}@0.55"
+        glow_col = f"{acc_ref}@0.55"
     else:
-        acc_hi = _mix_hex(acc, "#ffffff", 0.22, tc)
-        acc_lo = _mix_hex(acc, "#060b14", 0.38, tc)
         if var == "ghost":
             body_fill = "#0f172a@0.35"
-            stroke_col = f"{acc}@0.55"
-            text_col = "#f8fafc"
-            hover_fill = f"{acc}@0.18"
-            press_fill = f"{acc}@0.28"
-            glow_col = f"{acc}@0.45"
+            stroke_col = f"{acc_ref}@0.55"
+            text_col = _safe_fg(_tok(tc, "text", "#f8fafc"), "#0f172a", tc, 5.2)
+            hover_fill = f"{acc_ref}@0.18"
+            press_fill = f"{acc_ref}@0.28"
+            glow_col = f"{acc_ref}@0.45"
         else:  # secondary
             body_fill = {"type": "linear", "angle": 180, "stops": [[0, "#17253d@0.95"], [1, "#0b1322@0.98"]]}
-            stroke_col = f"{acc}@0.62"
-            text_col = "#f8fafc"
+            stroke_col = f"{acc_ref}@0.62"
+            text_col = _safe_fg(_tok(tc, "text", "#f8fafc"), "#17253d", tc, 5.2)
             hover_fill = {"type": "linear", "angle": 180, "stops": [[0, "#1e3252@0.98"], [1, "#101b30@0.98"]]}
             press_fill = {"type": "linear", "angle": 180, "stops": [[0, "#0b1322"], [1, "#060b14"]]}
-            glow_col = f"{acc}@0.55"
+            glow_col = f"{acc_ref}@0.55"
 
     body_style: dict[str, Any] = {
         "fill": body_fill,
@@ -179,38 +223,44 @@ def button_operations(
         "style": body_style,
     }]
 
-    # Optional keycap badge on the right
+    # Optional keycap badge on the right (adapts cleanly on narrow widths like 100-140px)
+    narrow = iw <= 145
     kc_w = 0
+    kc_pad_r = 8 if narrow else 12
     if keycap:
         kc_txt = str(keycap).upper()
-        kc_h = max(22, min(26, ih - 12))
-        kc_w = max(30, round(len(kc_txt) * 9.0 + 16))
-        kc_x = ix + iw - kc_w - 12
+        kc_h = max(20, min(26, ih - 12))
+        kc_w = max(22 if narrow else 30, round(len(kc_txt) * (7.5 if narrow else 9.0) + (10 if narrow else 16)))
+        kc_x = ix + iw - kc_w - kc_pad_r
         kc_y = round(iy + (ih - kc_h) * 0.5)
-        kc_bg = "#090d16@0.88"
-        kc_bd = "#060b14@0.65" if text_col == "#060b14" else f"{acc}@0.6"
+        kc_bg = "#090d16@0.90"
+        kc_bd = "#060b14@0.65" if text_col == "#060b14" else f"{acc_ref}@0.6"
         kc_ink = "#f8fafc"
         specs.append({
-            "type": "rect", "id": f"{base}_keycap", "group": grp, "layer": layer,
+            "type": "rect", "id": f"{base}_keycap", "group": grp, "layer": layer, "_decor": True,
             "x": kc_x, "y": kc_y, "width": kc_w, "height": kc_h, "radius": 4,
             "style": {"fill": kc_bg, "stroke": {"color": kc_bd, "width": 1, "align": "inside"}},
         })
         specs.append({
-            "type": "text", "id": f"{base}_keytxt", "group": grp, "layer": layer,
+            "type": "text", "id": f"{base}_keytxt", "group": grp, "layer": layer, "no_l10n": True,
             "text": kc_txt, "x": round(kc_x + kc_w * 0.5), "y": round(kc_y + kc_h * 0.5),
             "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono",
             "color": kc_ink,
         })
 
-    # Icon + label placement
+    # Icon + label placement with guaranteed non-overlapping bounds
     fsize = round(float(size)) if size is not None else max(13, min(20, round(ih * 0.34)))
     eff_font = _theme_font(theme, "button", sp, font)
-    txt_str = str(label).upper() if sp in ("scifi", "realistic") else str(label)
-    ico_sz = max(16, min(26, round(ih * 0.44)))
-    content_right = (ix + iw - kc_w - 20) if keycap else (ix + iw - 14)
+    txt_str = _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label)
+    ico_sz = max(14, min(26, round(ih * 0.44)))
+    if narrow and keycap and icon:
+        ico_sz = min(ico_sz, max(14, round(iw * 0.14)))
+    pad_l = 10 if narrow else 16
+    ico_gap = 6 if narrow else 10
+    content_right = (ix + iw - kc_w - kc_pad_r - (6 if narrow else 8)) if keycap else (ix + iw - pad_l)
 
     if icon:
-        ico_x = ix + 16
+        ico_x = ix + pad_l
         ico_y = round(iy + (ih - ico_sz) * 0.5)
         _, ico_el = build_icon_element(
             icon, ico_x, ico_y, size=ico_sz, color=text_col,
@@ -218,23 +268,23 @@ def button_operations(
         )
         ico_el["type"] = "path"
         specs.append(ico_el)
-        lbl_x = ico_x + ico_sz + 10
+        lbl_x = ico_x + ico_sz + ico_gap
         lbl_anchor = "middle-left"
-        max_w = max(36, content_right - lbl_x)
+        max_w = max(16, content_right - lbl_x)
     elif keycap:
-        lbl_x = ix + 16
+        lbl_x = ix + pad_l
         lbl_anchor = "middle-left"
-        max_w = max(36, content_right - lbl_x)
+        max_w = max(16, content_right - lbl_x)
     else:
         lbl_x = round(ix + iw * 0.5)
         lbl_anchor = "center"
-        max_w = max(36, iw - 24)
+        max_w = max(24, iw - pad_l * 2)
 
     specs.append({
         "type": "text", "id": lbl_id, "group": grp, "layer": layer,
         "text": txt_str, "x": lbl_x, "y": round(iy + ih * 0.5),
         "anchor": lbl_anchor, "size": fsize, "weight": 700, "font": eff_font,
-        "letter_spacing": 1.6 if sp in ("scifi", "realistic") else 0.4,
+        "letter_spacing": (0.8 if narrow else 1.6) if sp in ("scifi", "realistic") else 0.4,
         "color": text_col, "fit_width": max_w,
     })
 
@@ -272,10 +322,10 @@ def progress_bar_operations(
     value_format: str | None = None,
     color: str | None = None,
     track_color: str = "#0b1322@0.92",
-    low_color: str = "#fb6b84",
+    low_color: str | None = None,
     low_threshold: float = 0.3,
     bind_value: str | None = None,
-    bind_max: str | None = None,
+    bind_max: str | int | float | None = None,
     corner: str = "round",
     radius: float | None = None,
     font: str | None = None,
@@ -291,14 +341,30 @@ def progress_bar_operations(
     iw, ih = max(24, round(float(width))), max(6, round(float(height)))
     hi = max(1e-6, float(max_value))
     val = float(value)
+
+    # Validate bind_value / bind_max: numeric bind_max like "100" becomes literal max_value instead of invalid data key!
+    bv_var: str | None = _validate_ident(bind_value, "bind_value") if bind_value else None
+    bm_var: str | None = None
+    explicit_num_max = False
+    if bind_max is not None and str(bind_max).strip() != "":
+        raw_bm = str(bind_max).strip()
+        try:
+            num_bm = float(raw_bm)
+            hi = max(1e-6, num_bm)
+            explicit_num_max = True
+        except ValueError:
+            bm_var = _validate_ident(raw_bm, "bind_max")
+
     frac = max(0.0, min(1.0, val / hi))
     base = slugify(id, "bar") if id else "bar"
     grp = group or base
     tc = theme_colors or (theme.get("colors", {}) if isinstance(theme, dict) else {})
     eff_font = _theme_font(theme, "title", style_preset, font)
-    lbl_col = tc.get("muted") or "#cbd5e1"
-    val_col = tc.get("text") or "#f8fafc"
-    col = color or tc.get("primary") or tc.get("accent") or "#22d3ee"
+    surf_ref = tc.get("surface") or "#0f172a"
+    lbl_col = _safe_fg(_tok(tc, "muted", "#cbd5e1"), surf_ref, tc, 6.5)
+    val_col = _safe_fg(_tok(tc, "text", "#f8fafc"), surf_ref, tc, 6.5)
+    col = color or _tok(tc, "primary", _tok(tc, "accent", "#22d3ee"))
+    low_c = low_color or _tok(tc, "danger", "#fb6b84")
     col_hi = _mix_hex(col, "#ffffff", 0.25, tc)
     eff_corner = str(corner or "round").lower()
     eff_rad = round(float(radius)) if radius is not None else (min(6, ih // 2) if eff_corner == "cut" else round(ih * 0.5))
@@ -306,7 +372,7 @@ def progress_bar_operations(
     track_id = f"{base}_track"
     fill_id = f"{base}_fill"
     fill_w = max(0, round(iw * frac))
-    fill_paint: Any = low_color if (low_threshold > 0 and frac < low_threshold) else {
+    fill_paint: Any = low_c if (low_threshold > 0 and frac < low_threshold) else {
         "type": "linear", "angle": 0, "stops": [[0, col], [1, col_hi]],
     }
 
@@ -331,41 +397,43 @@ def progress_bar_operations(
     if label:
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": str(label).upper(), "x": ix, "y": iy - 6, "anchor": "bottom-left",
+            "text": _upper_keep_placeholders(label), "x": ix, "y": iy - 6, "anchor": "bottom-left",
             "size": 13, "weight": 700, "font": eff_font, "letter_spacing": 1.6, "color": lbl_col,
         })
     if show_value:
+        m_str = f"{int(round(hi))}" if abs(hi - round(hi)) < 1e-4 else f"{hi:.1f}"
         if value_format:
             vtxt = str(value_format)
-        elif bind_value and bind_max:
-            vtxt = f"{{{bind_value}}} / {{{bind_max}}}"
-        elif bind_value:
-            vtxt = f"{{{bind_value}}}%"
+        elif bv_var and bm_var:
+            vtxt = f"{{{bv_var}}} / {{{bm_var}}}"
+        elif bv_var and explicit_num_max:
+            vtxt = f"{{{bv_var}}} / {m_str}"
+        elif bv_var:
+            vtxt = f"{{{bv_var}}}%"
         else:
             v_str = f"{int(round(val))}" if abs(val - round(val)) < 1e-4 else f"{val:.1f}"
-            m_str = f"{int(round(hi))}" if abs(hi - round(hi)) < 1e-4 else f"{hi:.1f}"
             vtxt = f"{v_str} / {m_str}"
         specs.append({
-            "type": "text", "id": f"{base}_value", "group": grp, "layer": layer,
+            "type": "text", "id": f"{base}_value", "group": grp, "layer": layer, "no_l10n": True,
             "text": vtxt, "x": ix + iw, "y": iy - 6, "anchor": "bottom-right",
             "size": 13, "weight": 600, "font": "JetBrains Mono", "color": val_col,
         })
 
     data_defaults: dict[str, Any] = {}
     bindings: list[dict[str, str]] = []
-    if bind_value:
-        data_defaults[bind_value] = int(round(val)) if abs(val - round(val)) < 1e-4 else val
-        denom = bind_max if bind_max else f"{hi:g}"
-        if bind_max:
-            data_defaults[bind_max] = int(round(hi)) if abs(hi - round(hi)) < 1e-4 else hi
+    if bv_var:
+        data_defaults[bv_var] = int(round(val)) if abs(val - round(val)) < 1e-4 else val
+        denom = bm_var if bm_var else f"{hi:g}"
+        if bm_var:
+            data_defaults[bm_var] = int(round(hi)) if abs(hi - round(hi)) < 1e-4 else hi
         bindings.append({
             "target": fill_id, "property": "width",
-            "expr": f"clamp({bind_value} / {denom}, 0, 1) * {iw}",
+            "expr": f"clamp({bv_var} / {denom}, 0, 1) * {iw}",
         })
         if low_threshold > 0:
             bindings.append({
                 "target": fill_id, "property": "style.fill",
-                "expr": f"where(({bind_value} / {denom}) < {low_threshold:g}, '{low_color}', '{col}')",
+                "expr": f"where(({bv_var} / {denom}) < {low_threshold:g}, '{low_c}', '{col}')",
             })
 
     return {
@@ -529,19 +597,32 @@ def resolve_split_boxes(
 
     rem = max(0.0, avail - fixed_sum)
     total_fr = sum(fr_weights) or 1.0
-    resolved = [
-        round(fp if fp is not None else max(8.0, rem * (fw / total_fr)), 2)
+    raw_spans = [
+        fp if fp is not None else max(8.0, rem * (fw / total_fr))
         for fp, fw in zip(fixed_px, fr_weights)
     ]
+    # Snap every split track to whole integer pixels so child frames never trigger subpixel warnings
+    resolved = [max(8, int(round(s))) for s in raw_spans]
+    int_gap = int(round(g))
+    int_total = int(round(total_main))
+    diff = int_total - (sum(resolved) + int_gap * max(0, len(resolved) - 1))
+    if diff != 0 and resolved:
+        # Absorb +/-1..2px rounding remainder into the last flex track (or last track)
+        flex_indices = [i for i, fw in enumerate(fr_weights) if fw > 0]
+        adj_i = flex_indices[-1] if flex_indices else (len(resolved) - 1)
+        if resolved[adj_i] + diff >= 8:
+            resolved[adj_i] += diff
 
     boxes: list[list[float]] = []
-    cur = ix if d == "row" else iy
+    cur = int(round(ix if d == "row" else iy))
+    fix_x, fix_y = int(round(ix)), int(round(iy))
+    fix_w, fix_h = int(round(iw)), int(round(ih))
     for span in resolved:
         if d == "row":
-            boxes.append([round(cur, 2), round(iy, 2), round(span, 2), round(ih, 2)])
+            boxes.append([float(cur), float(fix_y), float(span), float(fix_h)])
         else:
-            boxes.append([round(ix, 2), round(cur, 2), round(iw, 2), round(span, 2)])
-        cur += span + g
+            boxes.append([float(fix_x), float(cur), float(fix_w), float(span)])
+        cur += span + int_gap
     return boxes
 
 
@@ -596,11 +677,11 @@ def gauge_operations(
     base = slugify(id, "gauge") if id else "gauge"
     grp = group or base
     tc = (theme.get("colors", {}) if isinstance(theme, dict) else {})
-    acc = color or tc.get("primary") or "#22d3ee"
-    acc2 = tc.get("accent") or "#f59e0b"
-    red_c = redline_color or tc.get("danger") or "#f43f5e"
-    txt_c = tc.get("text") or "#f8fafc"
-    mut_c = tc.get("muted") or "#cbd5e1"
+    acc = color or _tok(tc, "primary", "#22d3ee")
+    acc2 = _tok(tc, "accent", "#f59e0b")
+    red_c = redline_color or _tok(tc, "danger", "#f43f5e")
+    txt_c = _safe_fg(_tok(tc, "text", "#f8fafc"), "#090f1a", tc, 6.5)
+    mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), "#090f1a", tc, 6.5)
     title_font = _theme_font(theme, "title", style_preset)
 
     arc_r = round(r * 0.86, 1)
@@ -656,19 +737,25 @@ def gauge_operations(
         else f"{lo + (hi - lo) * i / major_n:.1f}"
         for i in range(major_n + 1)
     ]
+    tick_r = round(r * 0.78, 1)
+    maj_len = max(7.0, round(r * 0.095, 1))
+    lbl_sz = max(12, round(r * 0.12))
     ticks_op = {
-        "cx": icx, "cy": icy, "radius": round(r * 0.76, 1),
+        "cx": icx, "cy": icy, "radius": tick_r,
         "start_angle": a0, "end_angle": a1,
         "count": major_n * sub_n + 1, "major_every": sub_n,
-        "length": max(4.0, round(r * 0.055, 1)), "width": 1.2,
-        "major_length": max(8.0, round(r * 0.11, 1)), "major_width": 2.0,
+        "length": max(4.0, round(r * 0.05, 1)), "width": 1.2,
+        "major_length": maj_len, "major_width": 2.0,
         "color": "#ffffff@0.35", "major_color": txt_c,
-        "labels": lbl_list, "label_size": max(12, round(r * 0.135)),
+        "labels": lbl_list, "label_size": lbl_sz,
+        "label_radius": round(max(r * 0.48, tick_r - maj_len - lbl_sz * 0.85), 1),
         "label_font": title_font, "label_weight": 700, "label_color": txt_c,
+        "label_no_l10n": True,
         "id": f"{base}_ticks", "group": grp, "layer": layer,
     }
 
     needle_id = f"{base}_needle"
+    hub_r = max(8.0, round(r * 0.115, 1))
     if gstyle != "segmented":
         n_len = round(r * 0.72, 1)
         tail = round(r * 0.14, 1)
@@ -685,32 +772,41 @@ def gauge_operations(
         })
         specs.append({
             "type": "ellipse", "id": f"{base}_hub", "group": grp, "layer": layer, "_decor": True,
-            "cx": icx, "cy": icy, "rx": max(8.0, round(r * 0.12, 1)), "ry": max(8.0, round(r * 0.12, 1)),
+            "cx": icx, "cy": icy, "rx": hub_r, "ry": hub_r,
             "style": {"material": "radial_metal", "stroke": {"color": "#000000@0.65", "width": 1.2}},
         })
 
-    val_y = round(icy + (r * 0.36 if gstyle != "semi" else -r * 0.16))
-    val_txt = f"{{{bind_value}}}" if bind_value else (f"{int(round(val))}" if abs(val - round(val)) < 1e-4 else f"{val:.1f}")
+    # For semi-circular gauges (upper 180-360 deg), place value & unit cleanly BELOW the hub so nothing collides
+    if gstyle == "semi":
+        val_sz = max(16, min(28, round(r * 0.25)))
+        val_y = round(icy + max(hub_r + val_sz * 0.72 + 4.0, r * 0.34))
+        unit_y = round(val_y + max(16, round(val_sz * 0.86)))
+    else:
+        val_sz = max(16, min(30, round(r * 0.25)))
+        val_y = round(icy + max(hub_r + val_sz * 0.72 + 2.0, r * 0.35))
+        unit_y = round(val_y + max(17, round(val_sz * 0.88)))
+    bv_var = _validate_ident(bind_value, "bind_value") if bind_value else None
+    val_txt = f"{{{bv_var}}}" if bv_var else (f"{int(round(val))}" if abs(val - round(val)) < 1e-4 else f"{val:.1f}")
     specs.append({
-        "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
+        "type": "text", "id": f"{base}_val", "group": grp, "layer": layer, "no_l10n": True,
         "text": val_txt, "x": icx, "y": val_y, "anchor": "center",
-        "size": max(18, round(r * 0.28)), "weight": 700, "font": "JetBrains Mono",
+        "size": val_sz, "weight": 700, "font": "JetBrains Mono",
         "color": txt_c,
     })
     if unit or label:
         sub = f"{unit}  {label}".strip() if (unit and label) else (unit or str(label))
         specs.append({
             "type": "text", "id": f"{base}_unit", "group": grp, "layer": layer,
-            "text": sub.upper(), "x": icx, "y": round(val_y + max(18, round(r * 0.22))),
+            "text": _upper_keep_placeholders(sub), "x": icx, "y": unit_y,
             "anchor": "center", "size": 12, "weight": 700, "font": title_font,
-            "letter_spacing": 1.4, "color": mut_c,
+            "letter_spacing": 1.4, "color": mut_c, "fit_width": round(r * 1.15),
         })
 
     data_defaults: dict[str, Any] = {}
     bindings: list[dict[str, str]] = []
-    if bind_value:
-        data_defaults[bind_value] = int(round(val)) if abs(val - round(val)) < 1e-4 else val
-        angle_expr = f"{a0:g} + clamp(({bind_value} - {lo:g}) / {hi - lo:g}, 0, 1) * {span:g}"
+    if bv_var:
+        data_defaults[bv_var] = int(round(val)) if abs(val - round(val)) < 1e-4 else val
+        angle_expr = f"{a0:g} + clamp(({bv_var} - {lo:g}) / {hi - lo:g}, 0, 1) * {span:g}"
         bindings.append({"target": arc_id, "property": "end_angle", "expr": angle_expr})
         if gstyle != "segmented":
             bindings.append({"target": needle_id, "property": "rotation", "expr": angle_expr})
@@ -759,9 +855,10 @@ def slot_operations(
     grp = group or base
     tc = (theme.get("colors", {}) if isinstance(theme, dict) else {})
     r_key = str(rarity or "common").lower()
-    r_col, r_hi = RARITY_COLORS.get(r_key, (tc.get("primary") or "#38bdf8", tc.get("accent") or "#7dd3fc"))
-    txt_c = tc.get("text") or "#f8fafc"
-    mut_c = tc.get("muted") or "#cbd5e1"
+    r_col, r_hi = RARITY_COLORS.get(r_key, (_tok(tc, "primary", "#38bdf8"), _tok(tc, "accent", "#7dd3fc")))
+    cd_bg_ref = _mix_hex("#121c2f", r_col, 0.22, tc)
+    txt_c = _safe_fg(_tok(tc, "text", "#f8fafc"), cd_bg_ref, tc, 6.8)
+    mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), cd_bg_ref, tc, 6.8)
     title_font = _theme_font(theme, "title", style_preset)
     sp = str(style_preset or "scifi").lower()
     corner = "cut" if sp in ("scifi", "realistic") else "round"
@@ -783,7 +880,27 @@ def slot_operations(
         "style": bg_style,
     }]
 
-    # Rarity accent top/left bar
+    # Cooldown sweep sits BEHIND icon/label/sublabel (between bg and foreground text) so copy stays razor-sharp
+    cd_id = f"{base}_cd"
+    data_defaults: dict[str, Any] = {}
+    bindings: list[dict[str, str]] = []
+    cd_frac = max(0.0, min(1.0, float(cooldown or 0.0)))
+    bcd_var = _validate_ident(bind_cooldown, "bind_cooldown") if bind_cooldown else None
+    if cd_frac > 0 or bcd_var:
+        cd_h = round(ih * cd_frac)
+        specs.append({
+            "type": "rect", "id": cd_id, "group": grp, "layer": layer, "clip": bg_id, "_decor": True,
+            "x": ix, "y": iy + ih - cd_h, "width": iw, "height": max(0, cd_h),
+            "style": {
+                "fill": f"{r_col}@0.16",
+                "stroke": {"color": f"{r_hi}@0.75", "width": 1.5, "align": "inside", "sides": ["top"]},
+            },
+        })
+        if bcd_var:
+            data_defaults[bcd_var] = cd_frac
+            bindings.append({"target": cd_id, "property": "height", "expr": f"clamp({bcd_var}, 0, 1) * {ih}"})
+
+    # Rarity accent left bar
     specs.append({
         "type": "rect", "id": f"{base}_rar", "group": grp, "layer": layer, "_decor": True,
         "x": ix + 4, "y": iy + 8, "width": 3, "height": max(16, ih - 16), "radius": 2,
@@ -791,20 +908,32 @@ def slot_operations(
     })
 
     lay_mode = str(layout or "horizontal").lower()
+    kc_str = str(keycap).upper() if keycap else ""
+    bdg_str = str(badge).upper() if badge else ""
+    kc_w = max(24, round(len(kc_str) * 8.5 + 12)) if kc_str else 0
+    bdg_w = max(30, round(len(bdg_str) * 7.8 + 12)) if bdg_str else 0
+
     if lay_mode == "square":
         if icon:
-            isz = max(20, min(36, round(min(iw, ih) * 0.42)))
-            _, ico_el = build_icon_element(icon, round(ix + (iw - isz) * 0.5), round(iy + ih * 0.24),
+            isz = max(20, min(36 if not sublabel else 30, round(min(iw, ih) * (0.36 if sublabel else 0.42))))
+            ico_y = round(iy + ih * (0.20 if sublabel else 0.24))
+            _, ico_el = build_icon_element(icon, round(ix + (iw - isz) * 0.5), ico_y,
                                            size=isz, color=r_hi, stroke_width=2.0,
                                            id=f"{base}_icon", group=grp, layer=layer)
             ico_el["type"] = "path"
             specs.append(ico_el)
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": str(label).upper() if sp in ("scifi", "realistic") else str(label),
-            "x": round(ix + iw * 0.5), "y": round(iy + ih - 14), "anchor": "center",
+            "text": _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label),
+            "x": round(ix + iw * 0.5), "y": round(iy + ih - (28 if sublabel else 14)), "anchor": "center",
             "size": 12, "weight": 700, "font": title_font, "color": txt_c, "fit_width": iw - 14,
         })
+        if sublabel:
+            specs.append({
+                "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
+                "text": str(sublabel), "x": round(ix + iw * 0.5), "y": round(iy + ih - 12), "anchor": "center",
+                "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": iw - 14,
+            })
     else:
         lbl_x = ix + 16
         if icon:
@@ -815,12 +944,13 @@ def slot_operations(
             ico_el["type"] = "path"
             specs.append(ico_el)
             lbl_x = ix + 15 + isz + 12
-        right_pad = 44 if (keycap or badge) else 14
+        right_reserve = max(kc_w, bdg_w)
+        right_pad = (right_reserve + 18) if right_reserve else 14
         max_w = max(40, iw - (lbl_x - ix) - right_pad)
         lbl_y = round(iy + ih * (0.37 if sublabel else 0.50))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": str(label).upper() if sp in ("scifi", "realistic") else str(label),
+            "text": _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label),
             "x": lbl_x, "y": lbl_y, "anchor": "middle-left",
             "size": 14, "weight": 700, "font": title_font, "letter_spacing": 1.0,
             "color": txt_c, "fit_width": max_w,
@@ -832,37 +962,39 @@ def slot_operations(
                 "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": max_w,
             })
 
-    tag_txt = str(keycap or badge or "").upper()
-    if tag_txt:
-        kw = max(24, round(len(tag_txt) * 8.5 + 12))
+    if kc_str:
         kh = 22
-        kx = ix + iw - kw - 8
+        kx = ix + iw - kc_w - 8
         ky = iy + 8
         specs.append({
             "type": "rect", "id": f"{base}_tag_bg", "group": grp, "layer": layer, "_decor": True,
-            "x": kx, "y": ky, "width": kw, "height": kh, "radius": 4,
-            "style": {"fill": "#090d16@0.9", "stroke": {"color": f"{r_col}@0.55", "width": 1, "align": "inside"}},
+            "x": kx, "y": ky, "width": kc_w, "height": kh, "radius": 4,
+            "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{r_col}@0.55", "width": 1, "align": "inside"}},
         })
         specs.append({
-            "type": "text", "id": f"{base}_tag_txt", "group": grp, "layer": layer,
-            "text": tag_txt, "x": round(kx + kw * 0.5), "y": round(ky + kh * 0.5),
+            "type": "text", "id": f"{base}_tag_txt", "group": grp, "layer": layer, "no_l10n": True,
+            "text": kc_str, "x": round(kx + kc_w * 0.5), "y": round(ky + kh * 0.5),
             "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
         })
 
-    cd_id = f"{base}_cd"
-    data_defaults: dict[str, Any] = {}
-    bindings: list[dict[str, str]] = []
-    cd_frac = max(0.0, min(1.0, float(cooldown or 0.0)))
-    if cd_frac > 0 or bind_cooldown:
-        cd_h = round(ih * cd_frac)
+    if bdg_str:
+        bh = 20
+        if kc_str and lay_mode == "square":
+            bx, by = ix + 10, iy + 8
+        elif kc_str:
+            bx, by = ix + iw - bdg_w - 8, iy + ih - bh - 8
+        else:
+            bx, by = ix + iw - bdg_w - 8, iy + 8
         specs.append({
-            "type": "rect", "id": cd_id, "group": grp, "layer": layer, "clip": bg_id, "_decor": True,
-            "x": ix, "y": iy + ih - cd_h, "width": iw, "height": max(0, cd_h),
-            "style": {"fill": "#020617@0.68"},
+            "type": "rect", "id": f"{base}_bdg_bg", "group": grp, "layer": layer, "_decor": True,
+            "x": bx, "y": by, "width": bdg_w, "height": bh, "radius": 4,
+            "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{r_hi}@0.65", "width": 1, "align": "inside"}},
         })
-        if bind_cooldown:
-            data_defaults[bind_cooldown] = cd_frac
-            bindings.append({"target": cd_id, "property": "height", "expr": f"clamp({bind_cooldown}, 0, 1) * {ih}"})
+        specs.append({
+            "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
+            "text": bdg_str, "x": round(bx + bdg_w * 0.5), "y": round(by + bh * 0.5),
+            "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+        })
 
     state_rules: list[tuple[str, str, dict]] = []
     if states == "auto" or states is True:
@@ -984,9 +1116,9 @@ def stat_card_operations(
     base = slugify(id, "stat") if id else "stat"
     grp = group or base
     tc = (theme.get("colors", {}) if isinstance(theme, dict) else {})
-    acc = accent or tc.get("primary") or "#22d3ee"
-    txt_c = tc.get("text") or "#f8fafc"
-    mut_c = tc.get("muted") or "#cbd5e1"
+    acc = accent or _tok(tc, "primary", "#22d3ee")
+    txt_c = _safe_fg(_tok(tc, "text", "#f8fafc"), "#111b2e", tc, 6.5)
+    mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), "#111b2e", tc, 6.5)
     title_font = _theme_font(theme, "title", style_preset)
     sp = str(style_preset or "scifi").lower()
     corner = "cut" if sp in ("scifi", "realistic") else "round"
@@ -1021,7 +1153,7 @@ def stat_card_operations(
         })
     else:
         iw = round(float(width)) if width is not None else 250
-        ih = round(float(height)) if height is not None else 74
+        ih = round(float(height)) if height is not None else (84 if subvalue else 74)
         specs.append({
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
             "x": ix, "y": iy, "width": iw, "height": ih, "radius": 8 if corner == "cut" else 10,
@@ -1045,32 +1177,41 @@ def stat_card_operations(
             ico_el["type"] = "path"
             specs.append(ico_el)
             tx = ix + 16 + isz + 12
+        bw = max(36, round(len(str(badge)) * 8.0 + 14)) if badge else 0
         max_w = max(50, iw - (tx - ix) - 14)
+        lbl_max_w = max(40, max_w - (bw + 8 if bw else 0))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": str(label).upper(), "x": tx, "y": round(iy + ih * 0.30), "anchor": "middle-left",
+            "text": _upper_keep_placeholders(label), "x": tx,
+            "y": round(iy + ih * (0.21 if subvalue else 0.30)), "anchor": "middle-left",
             "size": 12, "weight": 700, "font": title_font, "letter_spacing": 1.4,
-            "color": mut_c, "fit_width": max_w,
+            "color": mut_c, "fit_width": lbl_max_w,
         })
-        val_str = f"{value}  {subvalue}".strip() if subvalue else str(value)
         specs.append({
             "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
-            "text": val_str, "x": tx, "y": round(iy + ih * 0.67), "anchor": "middle-left",
-            "size": 20, "weight": 700, "font": "JetBrains Mono",
+            "text": str(value), "x": tx,
+            "y": round(iy + ih * (0.53 if subvalue else 0.67)), "anchor": "middle-left",
+            "size": (18 if (subvalue and ih < 82) else 20), "weight": 700, "font": "JetBrains Mono",
             "color": txt_c, "fit_width": max_w,
         })
+        if subvalue:
+            specs.append({
+                "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
+                "text": str(subvalue), "x": tx, "y": round(iy + ih * 0.82), "anchor": "middle-left",
+                "size": 12, "weight": 500, "font": "JetBrains Mono",
+                "color": mut_c, "fit_width": max_w,
+            })
         if badge:
-            bw = max(36, round(len(str(badge)) * 8.0 + 14))
             bx = ix + iw - bw - 10
             by = iy + 10
             specs.append({
                 "type": "rect", "id": f"{base}_bdg", "group": grp, "layer": layer, "_decor": True,
                 "x": bx, "y": by, "width": bw, "height": 20, "radius": 4,
-                "style": {"fill": "#090d16@0.9", "stroke": {"color": f"{acc}@0.55", "width": 1}},
+                "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{acc}@0.55", "width": 1}},
             })
             specs.append({
-                "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer,
-                "text": str(badge).upper(), "x": round(bx + bw * 0.5), "y": round(by + 10),
+                "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
+                "text": _upper_keep_placeholders(badge), "x": round(bx + bw * 0.5), "y": round(by + 10),
                 "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
             })
 
@@ -1125,8 +1266,9 @@ def estimate_stack_child(child: dict[str, Any], default_w: float | None = None) 
         h = _num_or(child.get("height"), 74.0)
     elif op == "add_stat_card":
         compact = bool(child.get("compact"))
+        has_sub = bool(child.get("subvalue"))
         w = _num_or(child.get("width"), 140.0 if compact else (default_w or 250.0))
-        h = _num_or(child.get("height"), 36.0 if compact else 74.0)
+        h = _num_or(child.get("height"), 36.0 if compact else (84.0 if has_sub else 74.0))
     elif op == "add_tabs":
         w = _num_or(child.get("width"), default_w or 360.0)
         h = _num_or(child.get("height"), 42.0)
@@ -1142,6 +1284,62 @@ def estimate_stack_child(child: dict[str, Any], default_w: float | None = None) 
         w, h = sz, sz
     elif op == "add_scroll":
         w = _num_or(child.get("width"), default_w or 280.0)
+        h = _num_or(child.get("height"), 200.0)
+    elif op == "add_grid":
+        w = _num_or(child.get("width"), default_w or 400.0)
+        explicit_h = child.get("height")
+        if isinstance(explicit_h, (int, float)):
+            h = float(explicit_h)
+        else:
+            cols = max(1, int(child.get("cols", 2) or 2))
+            gap = _num_or(child.get("gap"), 16.0)
+            col_gap = _num_or(child.get("col_gap"), gap)
+            row_gap = _num_or(child.get("row_gap"), gap)
+            pad = _num_or(child.get("padding"), 0.0)
+            inner_w = max(16.0, w - pad * 2.0)
+            cell_w = max(16.0, (inner_w - col_gap * max(0, cols - 1)) / cols)
+            g_children = child.get("children") or []
+            rows_h: list[float] = []
+            cur_r: list[tuple[float, float]] = []
+            col_c = 0
+            for raw_gc in g_children:
+                if not isinstance(raw_gc, dict):
+                    continue
+                span = max(1, min(cols, int(raw_gc.get("col_span", 1) or 1)))
+                if col_c + span > cols and cur_r:
+                    rows_h.append(max(tp for _, tp in cur_r) + max(ch_ for ch_, _ in cur_r))
+                    cur_r = []
+                    col_c = 0
+                span_w = cell_w * span + col_gap * (span - 1)
+                _, ch_h, ch_tp = estimate_stack_child(raw_gc, span_w)
+                cur_r.append((ch_h, ch_tp))
+                col_c += span
+                if col_c >= cols:
+                    rows_h.append(max(tp for _, tp in cur_r) + max(ch_ for ch_, _ in cur_r))
+                    cur_r = []
+                    col_c = 0
+            if cur_r:
+                rows_h.append(max(tp for _, tp in cur_r) + max(ch_ for ch_, _ in cur_r))
+            h = (sum(rows_h) + row_gap * max(0, len(rows_h) - 1) + pad * 2.0) if rows_h else 40.0
+    elif op == "add_stack":
+        w = _num_or(child.get("width"), default_w or 320.0)
+        explicit_h = child.get("height")
+        if isinstance(explicit_h, (int, float)):
+            h = float(explicit_h)
+        else:
+            s_dir = str(child.get("direction", "column")).lower()
+            s_gap = _num_or(child.get("gap"), 12.0)
+            s_pad = _num_or(child.get("padding"), 0.0)
+            s_children = [sc for sc in (child.get("children") or []) if isinstance(sc, dict)]
+            if not s_children:
+                h = 40.0
+            elif s_dir == "row":
+                h = max(estimate_stack_child(sc, None)[1] + estimate_stack_child(sc, None)[2] for sc in s_children) + s_pad * 2.0
+            else:
+                inner_w = max(16.0, w - s_pad * 2.0)
+                h = sum(estimate_stack_child(sc, inner_w)[1] + estimate_stack_child(sc, inner_w)[2] for sc in s_children) + s_gap * max(0, len(s_children) - 1) + s_pad * 2.0
+    elif op in ("add_split", "add_frame"):
+        w = _num_or(child.get("width"), default_w or 400.0)
         h = _num_or(child.get("height"), 200.0)
     else:
         w = _num_or(child.get("width"), default_w or 120.0)

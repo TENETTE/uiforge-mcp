@@ -1714,7 +1714,7 @@ class Renderer:
                 f" in language '{self.language}'" if self.language else "")
             if msg not in self.warnings:
                 self.warnings.append(msg)
-        if self.language in PSEUDO_LANGS:
+        if self.language in PSEUDO_LANGS and not el.get("no_l10n"):
             text = pseudo_localize(text, self.language)
         return text
 
@@ -2250,7 +2250,7 @@ class Renderer:
         rot = float(el.get("rotation", 0) or 0)
         soften, soften_prog = fxlib.blur_amount(st.get("blur"))
         feather = max(0.0, float(st.get("feather", 0) or 0))
-        pad = fx.pad() + soften * 1.5 + feather * 1.5 + (3 if t == "text" else 1)
+        pad = fx.pad() + soften * 1.5 + feather * 1.5 + (max(4.0, float(el.get("size") or st.get("size") or 24) * 0.14) if t == "text" else 1)
         if st.get("perspective") or el.get("perspective"):
             pad = max(pad, max(gbox[2] - gbox[0], gbox[3] - gbox[1]) * 0.18 + 8.0)
         pivot = self._pivot(el, box)
@@ -2265,6 +2265,28 @@ class Renderer:
             return None
         px0, py0, w, h = region
         ss = self._pick_ss(w, h)
+        if t == "text" and k * ss < 4.0:
+            # FreeType/Pillow integer hinting at small pixel sizes can advance wider than the ppu=4.0 box;
+            # expand region to cover the true k*ss layout so trailing glyphs never clip (e.g. scroll subtitles).
+            actual_tl = TextLayout(el, st, self.fonts, k * ss, self.text_of(el), self.text_lang(el))
+            ab = actual_tl.box_units()
+            lean = abs(math.tan(math.radians(actual_tl.skew))) * (ab[3] - ab[1]) / 2
+            ab = (ab[0] - lean, ab[1], ab[2] + lean, ab[3])
+            if ab[0] < box[0] or ab[1] < box[1] or ab[2] > box[2] or ab[3] > box[3]:
+                box = (min(box[0], ab[0]), min(box[1], ab[1]), max(box[2], ab[2]), max(box[3], ab[3]))
+                gbox = (box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow)
+                pivot = self._pivot(el, box)
+                if rot:
+                    half = max(math.hypot(px_ - pivot[0], py_ - pivot[1])
+                               for px_ in (gbox[0], gbox[2]) for py_ in (gbox[1], gbox[3]))
+                    cx, cy = pivot
+                    region = self._region((cx - half, cy - half, cx + half, cy + half), pad, clip=False)
+                else:
+                    region = self._region(gbox, pad, clip=clip_region)
+                if region is None:
+                    return None
+                px0, py0, w, h = region
+                ss = self._pick_ss(w, h)
 
         color_layer = None
         if t in VECTOR_TYPES:

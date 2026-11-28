@@ -247,15 +247,16 @@ CHEATSHEET = """\
 - `add_arc`: `cx, cy, radius, start_angle, end_angle, thickness=6, color, dash, cap="butt"|"round"` *(0°=3 o'clock, CW; gauges 135->405)*
 - `add_ticks`: `cx, cy, radius, start_angle, end_angle, count, major_every=0, length=8, major_length, labels=[...]` *(360° closed ring: `count=48, major_every=6`)*
 - `add_path`: `d="M ...", x=0, y=0, scale=1, fill, stroke, style`
-- `add_text`: `text, x, y, size=24, font="Inter", weight=400..900, anchor, align, color, max_width, fit_width, max_lines, letter_spacing, case, features, lang`
+- `boolean_elements`: standalone `op="union"|"subtract"|"intersect"|"exclude"`; inside `batch` use `"operation"` (or `"op_type"`/`"boolean_op"`) since `"op"` is the batch op name!
+- `add_text`: `text, x, y, size=24, font="Inter", weight=400..900, anchor, align, color, max_width, fit_width, max_lines, letter_spacing, case, features, lang, no_l10n=False` *(set `no_l10n=True` on keycaps/serial codes so `pseudo-long` won't stretch them)*
 - `add_icon`: `name, x, y, size=28, color="#f8fafc", stroke_width=2, filled=None, style` *(stores true absolute x/y; see `uiforge://icons`)*
 - `add_frame`: `x, y, width, height, preset="auto"|rpg_gold|royal_ornate|fantasy_parchment|scifi_hud|cyber_tech|glass_card|medieval_iron|luxury_minimal|cartoon_thick, title, accent, material, id_prefix` -> `inner_box`
-- `add_button`: `x, y, width, height, label, icon, keycap, variant="primary"|"secondary"|"ghost"|"danger"|"gold", corner, link, sfx="ui_click", states="auto", id` *(auto WCAG >= 4.8:1 & 12px high-contrast keycaps; isolated per-button group inside stacks)*
-- `add_progress_bar`: `x, y, width, height, value=75, max_value=100, label, show_value=True, color, low_color, low_threshold=0.3, bind_value, bind_max, corner, id`
+- `add_button`: `x, y, width, height, label, icon, keycap, variant="primary"|"secondary"|"ghost"|"danger"|"gold", corner, link, sfx="ui_click", states="auto", id` *(auto WCAG >= 5.2:1 across gradient stops, `$token`-aware, `no_l10n` keycaps, adapts cleanly to narrow widths)*
+- `add_progress_bar`: `x, y, width, height, value=75, max_value=100, label, show_value=True, color, low_color, low_threshold=0.3, bind_value, bind_max, corner, id` *(numeric `bind_max` like `"100"` acts as literal max without polluting `data`)*
 - `add_gauge`: `cx, cy, radius=90, value=65, min_value=0, max_value=100, style="radial"|"semi"|"segmented", unit="", label, redline=0.8, ticks=8, bind_value, id` *(one-call AAA dial + ticks + conic arc + needle + spun metal hub + live bindings!)*
-- `add_slot`: `x, y, width=180, height=74, icon, label, sublabel, keycap, badge, rarity="common"|"uncommon"|"rare"|"epic"|"legendary"|"exotic", selected=False, cooldown=0, bind_cooldown, layout="horizontal"|"square", click_toggle=True, id`
+- `add_slot`: `x, y, width=180, height=74, icon, label, sublabel, keycap, badge, rarity="common"|"uncommon"|"rare"|"epic"|"legendary"|"exotic", selected=False, cooldown=0, bind_cooldown, layout="horizontal"|"square", click_toggle=True, id` *(renders both `keycap` & `badge`, `sublabel` in both layouts, cooldown behind text)*
 - `add_tabs`: `x, y, items=[{"label","icon","link"}|str], width, height=42, active=0, gap=10, variant="cut"|"pill"|"underline", id`
-- `add_stat_card`: `x, y, label, value, subvalue, icon, accent, badge, width, height, compact=False, id` *(`compact=True` builds an auto-width hug pill!)*
+- `add_stat_card`: `x, y, label, value, subvalue, icon, accent, badge, width, height, compact=False, id` *(`compact=True` builds an auto-width hug pill; preserves `{placeholder}` case & renders `subvalue` on its own muted secondary line!)*
 
 ## 3. Native Interactive Widgets (Web/React, Godot, Unity, Unreal UMG, Roblox, WPF/Avalonia/WinUI, Qt QML, ImGui)
 - `add_input`: `x, y, width=240, height=42, placeholder, value, input_type, label, bind, max_length`
@@ -284,8 +285,8 @@ CHEATSHEET = """\
 
 ## 6. QA & Exports
 - `qa_screen(canvas, test_data={...}, simulate="deuteranopia", check_pseudo_long=True)` -> 1-call full visual + WCAG + pseudo-long QA sheet!
-- `export_project(canvases, engine="godot"|"unity"|"unreal"|"roblox"|"web"|"react", out_dir, single_file=False, scaffold=False)` -> multi-screen project with shared `fonts/`, `tokens/` & router (`UIManager.gd` / `UiScreenRouter.cs` / `App.tsx`)!
-- `export_web(canvases, out_dir, layout="fit"|"responsive", single_file=False, shared_state=True)` -> pure CSS gradients, live clipped bars & conic arcs, shared `sessionStorage` state, or 1 self-contained HTML file!
-- `export_react(canvases, out_dir, css="css"|"tailwind", typescript=True, scaffold=False)` -> `.tsx` + `.d.ts` + optional runnable Vite starter!
-- `export_screen`, `export_pbr_maps`, `export_spec`, `export_svg`, `export_animation(format="dotlottie"|"lottie"|"gif"|"mp4"|"json")`.
+- `export_project(canvases, engine="godot"|"unity"|"unreal"|"roblox"|"web"|"react", out_dir, single_file=False, scaffold=False)` -> multi-screen project with deduplicated shared `fonts/`, `tokens/` & router (`UIManager.gd` with auto-attached `*_controller.gd` scripts / `UiScreenRouter.cs` / runnable Tailwind v4 Vite `App.tsx`)!
+- `export_web(canvases, out_dir, layout="fit"|"responsive", single_file=False, shared_state=True, image_format="auto")` -> pure CSS gradients, live clipped bars & conic arcs, shared `sessionStorage` state, or compact single-file HTML (auto WebP compression for heavy PBR frames)!
+- `export_react(canvases, out_dir, css="css"|"tailwind", typescript=True, scaffold=False, image_format="auto")` -> `.tsx` + `.d.ts` + runnable Tailwind v4 Vite starter (`@tailwindcss/vite` + `@import "tailwindcss";`)!
+- `export_screen`, `export_pbr_maps`, `export_spec`, `export_svg(image_format="auto")`, `export_animation(format="dotlottie"|"lottie"|"gif"|"mp4"|"json")`.
 """

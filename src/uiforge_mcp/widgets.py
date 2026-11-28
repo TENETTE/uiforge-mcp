@@ -300,7 +300,7 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
         shift_px = scroll_off * max(0.0, total_span - inner_h)
 
     item_fill, item_text = str(el.get("item_fill", "#1e293b@0.75")), str(el.get("item_color", "#e2e8f0"))
-    item_sub, fsize = str(el.get("subtitle_color", "#94a3b8")), float(el.get("size", 13))
+    item_sub, fsize = str(el.get("subtitle_color", "#cbd5e1")), float(el.get("size", 13))
 
     for i, raw_item in enumerate(items):
         if isinstance(raw_item, dict):
@@ -316,6 +316,8 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
             ix, iy, iw, ih = x + pad, y + pad + i * (row_h + gap) - shift_px, inner_w, row_h
             if iy + ih < y or iy > y + eh:
                 continue
+        badge_reserve = (max(44.0, len(badge) * max(10.0, fsize * 0.85) * 0.65 + 16.0)) if badge else 12.0
+        txt_max_w = max(36.0, iw - 14.0 - badge_reserve)
         _composite_sub(renderer, layer, px0, py0, {
             "id": f"{el['id']}__item_{i}", "type": "rect", "x": ix, "y": iy, "width": iw, "height": ih, "radius": 6,
             "style": {"fill": item_fill, "stroke": {"color": "#ffffff@0.08", "width": 1, "align": "inside"}},
@@ -324,6 +326,7 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
             "id": f"{el['id']}__itxt_{i}", "type": "text", "text": title,
             "x": ix + 10, "y": iy + (ih * 0.36 if sub_t else ih * 0.5), "anchor": "middle-left",
             "size": fsize, "font": el.get("font") or "Inter", "weight": 600 if sub_t else 500,
+            "fit_width": txt_max_w,
             "style": {"fill": item_text},
         }, clip_mask=clip_m)
         if sub_t:
@@ -331,6 +334,7 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
                 "id": f"{el['id']}__isub_{i}", "type": "text", "text": sub_t,
                 "x": ix + 10, "y": iy + ih * 0.72, "anchor": "middle-left",
                 "size": max(10.0, fsize * 0.82), "font": el.get("font") or "Inter", "weight": 400,
+                "fit_width": txt_max_w,
                 "style": {"fill": item_sub},
             }, clip_mask=clip_m)
         if badge:

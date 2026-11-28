@@ -36,19 +36,20 @@ Her tasarım AAA veya aşırı süslü **olmamalıdır**! Kullanıcının hedefi
      - Çok sütunlu ekranlar için `add_split(sizes=["27%", "1fr", "27%"], names=["left", "center", "right"], children=...)` kullan — oranlı bölgeleri hesaplayıp adıyla kaydeder!
      - 2B kart/envanter ızgaraları için `add_grid(cols=2, gap=16, in="panel.inner_box", children=[...])` (`col_span` destekli).
      - Dikey/yatay akış için `add_stack(direction="column"|"row", gap=12, justify="space-between", in="panel.inner_box", children=[...])` kullan: etiketli widget'ların 22 px üst boşluğunu otomatik bırakır, `"height": "fill"` / `"flex": 1` ile `add_scroll` kalan yüksekliği doldurur, `{"op": "spacer"}` sonraki butonları sağa iter!
-   - **Oyun UI Kompozitleri (Tema-Miraslı + WCAG ≥ 4.5:1 Hazır):**
-     - `add_button` (ikon, 12px yüksek kontrast keycap, otomatik hover/pressed/focused/disabled, izole grup)
-     - `add_progress_bar` (track + clip'li canlı dolgu + etiket + düşük seviye renk binding'i)
+   - **Oyun UI Kompozitleri (`$token` Miraslı + WCAG ≥ 5.2:1 Hazır):**
+     - `add_button` (ikon, dar genişliğe uyumlu `no_l10n` keycap, otomatik hover/pressed/focused/disabled, izole grup)
+     - `add_progress_bar` (track + clip'li canlı dolgu + etiket + düşük seviye renk binding'i; sayısal `bind_max` sabit tavan kabul edilir)
      - `add_gauge` (`radial`/`semi`/`segmented` AAA kadran + tick + konik yay + ibre + metal göbek + canlı `end_angle`/`rotation` binding'i)
-     - `add_slot` (6 nadirlik rengi, yatay/kare düzen, keycap, cooldown bar/binding, eleman-kapsamlı `selected` toggle)
-     - `add_tabs` (aktif sekme vurgulu, izole ekran linkli üst menü) ve `add_stat_card` (`compact=true` ile metne tam oturan hug pill)
+     - `add_slot` (6 nadirlik rengi, yatay/kare düzen, `keycap` + `badge` + `sublabel`, metnin arkasında kalan cooldown dolgu/binding, eleman-kapsamlı `selected` toggle)
+     - `add_tabs` (aktif sekme vurgulu, izole ekran linkli üst menü) ve `add_stat_card` (`compact=true` hug pill, `{placeholder}` büyük-küçük harf korumalı, `subvalue` ayrı alt satırda)
+   - `batch` içinde `boolean_elements` çağırırken `"operation"` (veya `"op_type"`) anahtarını kullan (`"op"` komut adıdır); donanım tuş başlıkları/seri kodları için `no_l10n: true` vererek `qa_screen(pseudo_long)` testinde yapay uzatmayı engelle!
    - İkon gerekiyorsa ham SVG uydurmak yerine önce gömülü 142 saf MIT vektör kütüphanesinden `add_icon(name=...)` kullan (`uiforge://icons`; mutlak `x/y` saklar).
    - Metin girişi, kaydırılabilir liste, sürgü, anahtar/onay kutusu veya açılır menü gerekiyorsa düz `rect` çizme; doğrudan `add_input`, `add_scroll`, `add_slider`, `add_toggle` ve `add_dropdown` kullan ki tüm motor ve masaüstü hedeflerinde gerçek yerel bileşene dönüşsün!
    - FPS/yarış/VR diegetic kavisli HUD gerekiyorsa katmana `style={"perspective": {"rotate_y": 20, "rotate_x": -6, "visor_curve": 0}}` ver (`visor_curve: 0` web/React'ta canlı CSS 3D `perspective()` olarak çıkar ve tüm binding/widget'lar canlı kalır; `review_canvas` 3D perspektifli metinlerin WCAG kontrastını doğru ölçer!).
 4. **Canlı Önizleme, MCP App & Combined Mode (isteğe bağlı):** Kullanıcı tarayıcıda canlı izlemek isterse `live_preview("start", canvas=...)`, doğrudan sohbet/yan panelde etkileşimli incelemek isterse `open_studio(canvas=...)` çağır. Kullanıcı kendi de aynı anda tam stüdyo editöründe düzenleme yapmak isterse `uiforge combined` (veya ayrı `uiforge ui`) ile çalışabilir.
 5. **Tek Çağrıda QA (`qa_screen`) veya Bak + Denetle:** Tek çağrıda `qa_screen(canvas, test_data={...})` ile Normal + uç veri + renk körlüğü + `pseudo-long` (+%100 taşma) + WCAG özetini tek görselde gör (veya ayrı `preview` + `review_canvas`). Riskli revizyonlardan önce `canvas_version("save", "v1")` ve sonra `visual_diff` kullan!
 6. **Durumlar, Veri Bağlama & Çalışan Etkileşim:** Hover/press/selected/disabled için `set_state`, dinamik metin/bar/yay için `set_binding` (`format_num`, `concat`, `upper`, `lower`, `pct`, `where`, `clamp`, `lerp` + `$token`/`@alpha` otomatik çözülür), animasyon için `create_animation` + `set_keyframes`, çalışan buton/sıfırlama aksiyonları için `set_interaction` (`set_data`, `reset_data`, eleman-kapsamlı `toggle_state`, `navigate`, `overlay`, `back`).
-7. **Doğru Çıktı ile Teslim:** Çok ekranlı teslim için tek çağrıda `export_project(canvases, engine="godot"|"unity"|"web"|"react")` (paylaşılan font/token + `UIManager.gd`/`UiScreenRouter.cs`/Vite `App.tsx`), paylaşılabilir tek dosya HTML için `export_web(..., single_file=True)` veya çalışır React starter için `export_react(..., scaffold=True)`.
+7. **Doğru Çıktı ile Teslim:** Çok ekranlı teslim için tek çağrıda `export_project(canvases, engine="godot"|"unity"|"web"|"react")` (tekilleştirilmiş ortak `fonts/`, `tokens/` + `.tscn`'ye otomatik bağlı `*_controller.gd` + `UIManager.gd` / `UiScreenRouter.cs` / Tailwind v4 Vite `App.tsx`), kompakt tek dosya HTML için `export_web(..., single_file=True)` (büyük PBR panellerde otomatik WebP sıkıştırma) veya hemen `npm run dev` ile açılan Tailwind v4 React starter için `export_react(..., css="tailwind", typescript=True, scaffold=True)`.
 
 ## Tema ve tasarım sistemi
 

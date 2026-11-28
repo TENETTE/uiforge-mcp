@@ -68,9 +68,15 @@ def design_lint(r, canvas: dict, theme: dict) -> list[tuple[str, str, list[str] 
         found_colors: list[str] = []
         _colors_in(el.get("style") if isinstance(el.get("style"), dict) else None, found_colors)
         for col in found_colors:
-            if col.startswith("$"):
+            c_low = col.strip().lower()
+            if c_low.startswith("$"):
                 tokenised += 1
-            elif col.strip().lower() not in ("none", "transparent", ""):
+            elif c_low in ("none", "transparent", ""):
+                continue
+            elif "@" in c_low and c_low.split("@", 1)[0].strip() in ("#000", "#000000", "#fff", "#ffffff", "black", "white"):
+                # Pure black/white translucent lighting/shadow overlays are utility shading, not brand colors
+                continue
+            else:
                 raw.append(el["id"])
     if len(radii) > 4:
         found.append(("consistency", f"{len(radii)} different corner radii ({', '.join(str(v) for v in sorted(radii, key=str)[:8])}) - "
