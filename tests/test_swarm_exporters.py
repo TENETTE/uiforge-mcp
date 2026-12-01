@@ -33,7 +33,6 @@ Covers all 11 owned modules:
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import struct
 import subprocess
@@ -41,7 +40,6 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-import numpy as np
 import pytest
 from PIL import Image
 
@@ -51,10 +49,8 @@ from uiforge_mcp import (
     engines,
     export as ex,
     lottie,
-    pdfexport,
     psd,
     server as s,
-    svgexport,
     svgimport,
     tools_delivery as td,
     webexport,

@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import subprocess
 
@@ -22,7 +21,6 @@ import numpy as np
 import pytest
 
 from uiforge_mcp import (
-    autolayout,
     binding,
     components,
     icons,

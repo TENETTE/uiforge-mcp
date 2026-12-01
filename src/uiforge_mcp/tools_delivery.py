@@ -800,6 +800,7 @@ def export_prototype(start: str, path: str | None = None, scale: float = 1, lang
                          f'style="width:{c["width"]}px;height:{c["height"]}px">'
                          f'<img class="base" src="{_data_uri(img)}" style="width:{c["width"]}px;height:{c["height"]}px">'
                          + "".join(spots) + "</section>")
+    first_id_js = json.dumps(first["id"]).replace("</", "<\\/")
     doc = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(first.get('name') or first['id'])} - prototype</title>
@@ -829,7 +830,7 @@ cur=id;bar.textContent=id+(hist.length?'  ·  Esc = back':'');fit();}}
 document.querySelectorAll('.spot').forEach(a=>a.addEventListener('click',()=>{{const t=a.dataset.go,m=a.dataset.mode||'navigate';
 if(m==='url'){{window.open(t,'_blank','noopener');}}else if(t==='back'){{if(hist.length)show(hist.pop(),false);}}else show(t,true);}}));
 addEventListener('keydown',e=>{{if(e.key==='Escape'&&hist.length)show(hist.pop(),false);}});
-addEventListener('resize',fit);show({json.dumps(first['id']).replace("</", "<\\/")},false);
+addEventListener('resize',fit);show({first_id_js},false);
 </script></body></html>
 """
     out = _out_path(path, f"{first['id']}_prototype.html", suffixes=(".html",))
