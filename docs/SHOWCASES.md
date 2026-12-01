@@ -28,14 +28,14 @@ Every screenshot, material tile, frame, HUD, vector file, and animation below wa
     <td width="50%" valign="top">
       <img src="ui_export.png" alt="One-click engine and desktop export dialog" width="100%" /><br />
       <strong>One-Click Engine Delivery &amp; Code Inspector</strong><br />
-      Export directly to Unreal UMG, Unity, Godot 4, Roblox, WPF/Avalonia/WinUI, Qt QML, ImGui, React TSX, SVG, PSD, or PBR maps.
+      Export directly to Unreal UMG, Unity, Godot 4 (auto-attached <code>_controller.gd</code> &amp; <code>UIManager.gd</code>), Roblox, WPF/Avalonia/WinUI, Qt QML, ImGui, Single-File HTML, React Vite Tailwind v4, SVG, PSD, or PBR maps.
     </td>
   </tr>
 </table>
 
 <img src="ui_responsive.png" alt="Responsive compact Studio UI with Live Data Bindings" width="900" />
 
-<sub><em>Responsive compact viewport (<code>900px</code> drawer layout) with reactive <code>set_binding</code> sliders, WCAG audit, color-blindness simulator, and pixel visual diff.</em></sub>
+<sub><em>Responsive compact viewport (<code>900px</code> drawer layout) with reactive <code>set_binding</code> sliders, one-call <code>qa_screen</code> &amp; WCAG audit, color-blindness simulator, and pixel visual diff.</em></sub>
 
 ---
 

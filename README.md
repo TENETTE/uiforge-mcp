@@ -85,9 +85,9 @@ All three modes share the **exact same MCP-independent core engine** (`core.py` 
 
 ## Highlights
 
-- **Deterministic Vector + Cook-Torrance GGX PBR:** 39 built-in materials, custom `.hdr`/`.exr` IBL, live PBR parameter tuning & custom material saving, HarfBuzz BiDi/Indic typography, and 3D curved visor perspective.
+- **Deterministic Vector + Cook-Torrance GGX PBR:** 39 built-in materials with CPU, CUDA, and WebGPU WGSL parity, custom `.hdr`/`.exr` IBL, live PBR parameter tuning & custom material saving, HarfBuzz BiDi/Indic typography, and 3D curved visor perspective.
 - **Built-in Production Studio UI:** 3 instant starter templates, 8-point resize handles, magnetic snap guides, `Shift+Click` multi-select, inline text edit, `Ctrl+K` Command Palette, Dark/Light themes, Color-Blindness & Pseudo-Loc simulator, Multi-Device Matrix, CSS/Tailwind/shadcn token import, and WCAG contrast audit.
-- **108 Core Operations + 142 MIT Vector Icons + 9 AAA Frames:** Native `input`, `scroll`, `slider`, `toggle`, and `dropdown` widgets, Game UI composites (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), zero-math Flex/Grid/Split layout (`add_stack`, `add_grid`, `add_split`), one-call `qa_screen`, multi-screen `export_project`, `import_screenshot` v2, and pixel `visual_diff`.
+- **108 Core Operations + 142 MIT Vector Icons + 9 AAA Frames:** Native `input`, `scroll`, `slider`, `toggle`, and `dropdown` widgets, Game UI composites (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), zero-math Flex/Grid/Split layout (`add_stack`, `add_grid`, `add_split`), atomic rollback & 1-step undo, one-call `qa_screen`, multi-screen `export_project`, `import_screenshot` v2, and pixel `visual_diff`.
 
 <table>
   <tr>
@@ -120,9 +120,9 @@ All three modes share the **exact same MCP-independent core engine** (`core.py` 
 
 | Category | Supported Outputs |
 | --- | --- |
-| **Game Engines** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` builder), **Unity 6** (UI Toolkit + uGUI C#), **Godot 4** (`.tscn` + `_controller.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
+| **Game Engines** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` builder), **Unity 6** (UI Toolkit + uGUI C# + `UiScreenRouter.cs`), **Godot 4** (`.tscn` with auto-attached `_controller.gd` + `UIManager.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
 | **Desktop Apps** | **C# .NET** (`WPF` XAML + ViewModel, `Avalonia`, `WinUI 3`), **C++** (`Qt 6 QML`, self-contained `Dear ImGui` C++17) |
-| **Web & Tokens** | **React 19 TSX / Tailwind**, **HTML5/CSS3** prototypes (live bindings + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn import |
+| **Web & Tokens** | **React 19 TSX / Tailwind v4** (runnable Vite starter), **HTML5/CSS3** & single-file HTML (auto-WebP PBR + live bindings + shared state + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn import |
 | **Assets & PBR Maps** | Albedo / Tangent Normal (OpenGL & DirectX) / Roughness / Metallic / AO / Height / ORM, PNG, editable SVG, PackBits PSD, PDF, sprite atlases, BMFont |
 | **Motion & Video** | **dotLottie v2** (`.lottie` + interactive State Machine), Lottie JSON, H.264 MP4 / VP9 WebM, GIF, APNG, WebP, sprite sheets |
 
@@ -146,7 +146,7 @@ Measured locally on **Windows 11, Python 3.12, NVIDIA GeForce RTX 4060 Ti** (`UI
 
 ## Documentation & License
 
-- **[`docs/SHOWCASES.md`](docs/SHOWCASES.md)** — Full Studio UI, PBR, HUD, animation & 97-tool gallery
+- **[`docs/SHOWCASES.md`](docs/SHOWCASES.md)** — Full Studio UI, PBR, HUD, animation & 108-tool gallery
 - **[`configs/README.md`](configs/README.md)** — Multi-mode launch & MCP configs for 9+ AI clients
 - **[`docs/GUIDE.md`](docs/GUIDE.md)** — Complete feature & engine reference (Turkish)
 - **[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)** — Verified OS, engine, GPU & client matrix

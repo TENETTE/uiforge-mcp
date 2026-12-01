@@ -85,9 +85,9 @@ uiforge-mcp mcp --toolset game --compact   # core | game | desktop | web | full
 
 ## Öne Çıkanlar
 
-- **Deterministik Vektör + Cook-Torrance GGX PBR:** 39 hazır materyal, özel `.hdr`/`.exr` IBL, canlı PBR ayar paneli ve özel materyal kaydetme, HarfBuzz BiDi/Hintçe tipografi ve 3B kavisli visor perspektifi.
+- **Deterministik Vektör + Cook-Torrance GGX PBR:** CPU, CUDA ve WebGPU WGSL denkliğine sahip 39 hazır materyal, özel `.hdr`/`.exr` IBL, canlı PBR ayar paneli ve özel materyal kaydetme, HarfBuzz BiDi/Hintçe tipografi ve 3B kavisli visor perspektifi.
 - **Tam Özellikli Studio UI:** 3 hazır başlangıç şablonu, 8 noktalı boyutlandırma tutamakları, manyetik hizalama çizgileri, `Shift+Tık` çoklu seçim, satır içi metin düzenleme, `Ctrl+K` Komut Paleti, Koyu/Açık tema, Renk Körlüğü & Pseudo-Loc simülatörü, Çoklu Cihaz Matrisi, CSS/Tailwind/shadcn token içe aktarıcı ve WCAG kontrast denetimi.
-- **108 Çekirdek İşlem + 142 Saf MIT Vektör İkon + 9 AAA Çerçeve:** Yerel `input`, `scroll`, `slider`, `toggle` ve `dropdown` bileşenleri, oyun UI kompozitleri (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), sıfır-matematik Flex/Grid/Split yerleşimi (`add_stack`, `add_grid`, `add_split`), tek çağrılık `qa_screen`, çok ekranlı `export_project`, `import_screenshot` v2 ve piksel `visual_diff`.
+- **108 Çekirdek İşlem + 142 Saf MIT Vektör İkon + 9 AAA Çerçeve:** Yerel `input`, `scroll`, `slider`, `toggle` ve `dropdown` bileşenleri, oyun UI kompozitleri (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), sıfır-matematik Flex/Grid/Split yerleşimi (`add_stack`, `add_grid`, `add_split`), atomik geri alma (rollback) ve tek adımlı geri alma, tek çağrılık `qa_screen`, çok ekranlı `export_project`, `import_screenshot` v2 ve piksel `visual_diff`.
 
 <table>
   <tr>
@@ -120,9 +120,9 @@ uiforge-mcp mcp --toolset game --compact   # core | game | desktop | web | full
 
 | Kategori | Desteklenen Çıktılar |
 | --- | --- |
-| **Oyun Motorları** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` oluşturucu), **Unity 6** (UI Toolkit + uGUI C#), **Godot 4** (`.tscn` + `_controller.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
+| **Oyun Motorları** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` oluşturucu), **Unity 6** (UI Toolkit + uGUI C# + `UiScreenRouter.cs`), **Godot 4** (`.tscn`'ye otomatik bağlı `_controller.gd` + `UIManager.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
 | **Masaüstü Uygulamaları** | **C# .NET** (`WPF` XAML + ViewModel, `Avalonia`, `WinUI 3`), **C++** (`Qt 6 QML`, tek başlıklı `Dear ImGui` C++17) |
-| **Web ve Token'lar** | **React 19 TSX / Tailwind**, **HTML5/CSS3** prototipler (canlı bağlama + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn içe aktarma |
+| **Web ve Token'lar** | **React 19 TSX / Tailwind v4** (çalışır Vite başlangıç projesi), **HTML5/CSS3** ve tek dosya HTML (otomatik WebP PBR + canlı bağlama + paylaşımlı durum + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn içe aktarma |
 | **Varlıklar ve PBR Haritalar** | Albedo / Tangent Normal (OpenGL & DirectX) / Roughness / Metallic / AO / Height / ORM, PNG, düzenlenebilir SVG, PackBits PSD, PDF, sprite atlasları, BMFont |
 | **Hareket ve Video** | **dotLottie v2** (`.lottie` + etkileşimli Durum Makinesi), Lottie JSON, H.264 MP4 / VP9 WebM, GIF, APNG, WebP, sprite sheet |
 

@@ -6,7 +6,7 @@ Kısa tanıtım ve görseller için [README.tr.md](../README.tr.md) (English: [R
 
 ## 1. Üç Çalışma Modu ve Ortak Çekirdek
 
-UIForge v0.17.0 itibarıyla tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`, `render.py`, `pbr.py`, `widgets.py`, `components.py`, `export.py`, `desktop_export.py`, `tools_delivery.py`) üzerinde üç çalışma modu sunar:
+UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`, `render.py`, `pbr.py`, `widgets.py`, `components.py`, `export.py`, `desktop_export.py`, `tools_delivery.py`) üzerinde üç çalışma modu sunar:
 
 | Mod | Komut | Açıklama |
 | --- | --- | --- |
@@ -39,6 +39,8 @@ UIForge v0.17.0 itibarıyla tek bir **MCP'den bağımsız çekirdek motor** (`co
 - **142 Saf MIT Gömülü Vektör İkon (`add_icon`, `uiforge://icons`):** UI, navigasyon, medya, RPG, FPS, yarış, bilim kurgu ve mağaza kategorilerinde 24×24 düzenlenebilir vektör yolları; PBR materyal, kontur, glow, gradyan ve animasyon destekler.
 - **9 Parametrik AAA Çerçeve (`add_frame`):** `rpg_gold`, `royal_ornate`, `fantasy_parchment`, `scifi_hud`, `cyber_tech`, `glass_card`, `medieval_iron`, `luxury_minimal`, `cartoon_thick` (`preset="auto"` aktif stile göre seçer) ve güvenli içerik `inner_box` döndürür.
 - **5 Birinci Sınıf Yerel Etkileşimli Bileşen:** `add_input`, `add_scroll`, `add_slider`, `add_toggle` (switch/checkbox), `add_dropdown` — canvas üzerinde gerçekçi çizilir, `set_binding` ile senkronize olur ve Web/React, Unreal UMG, Unity (UITK & uGUI), Godot 4, Roblox, WPF, Avalonia, WinUI 3, Qt 6 QML ve Dear ImGui'de gerçek yerel kontrollere dönüşür.
+- **Oyun UI Kompozitleri & Sıfır-Matematik Layout:** Tek çağrıda WCAG AA hazır ve `$token` miraslı `add_button`, `add_progress_bar`, `add_gauge` (`radial`/`semi`/`segmented`), `add_slot` (6 nadirlik + cooldown), `add_tabs` ve `add_stat_card`; ayrıca `add_split` (`px`/`%`/`fr` adlandırılmış bölgeler), `add_grid` (`cols`/`col_span`) ve Flex `add_stack` (`justify`, `height: "fill"`, `spacer`, otomatik 22 px widget başlık payı) — tüm bileşik işlemler atomik rollback ve tek adımlı `undo` ile korunur.
+- **Tek Çağrıda QA & Çok Ekranlı Teslimat:** `qa_screen` (Normal | Uç Veri | Deuteranopia | Pseudo-Long +%100 tek görselde + yapısal WCAG/taşma raporu), `export_project` (ortak `fonts/`, `tokens/` ve hazır router: Godot `UIManager.gd`, Unity `UiScreenRouter.cs`, React Vite `App.tsx`), otomatik WebP sıkıştırmalı `export_web(single_file=True)` ve çalışır Tailwind v4 Vite başlangıçlı `export_react(css="tailwind", scaffold=True)`.
 - **39 Cook-Torrance GGX PBR Materyal + Özel `.hdr`/`.exr` IBL:** Lineer-HDR çift loblu GGX BRDF, kenar aşınması (`wear`), 5 HDR stüdyo çadırı (`bright`, `warm`, `dark`, `sunset`, `cyberpunk`), saf Python Radiance `.hdr` ve OpenEXR `.exr` yükleyici (`set_theme(environment=...)`), ACES ton eşleme, `clearcoat`, doğrusal/radyal anizotropi, `sss`, `emissive` ve `export_pbr_maps` (Albedo, Tangent Normal OpenGL/DirectX, Roughness, Metallic, AO, Height, ORM, Godot 4 `CanvasTexture .tres`).
 - **4 Kalite Seviyesi & 9 Stil Profili:** `quality` (`simple`, `standard`, `advanced`, `aaa`) ve `style_preset` (`kids`, `cartoon`, `stylized`, `minimal`, `web_saas`, `scifi`, `dark_fantasy`, `realistic`, `photorealistic`) `set_theme` veya `update_canvas` ile ayarlanır.
 - **3D Diegetic Perspektif & Kavisli Visor HUD:** Herhangi bir eleman veya katmanda `style={"perspective": {"rotate_x": -6, "rotate_y": 20, "rotate_z": 0, "fov": 60, "visor_curve": 0.16}}` ile OpenCV ön-çarpımlı RGBA 3B homografi ve kask/kokpit kavisi.
@@ -116,12 +118,12 @@ UIForge v0.17.0 itibarıyla tek bir **MCP'den bağımsız çekirdek motor** (`co
 | Hedef | Sahne / Uygulama Çıktısı (`export_screen`) | Yardımcılar & PBR Haritalar |
 | --- | --- | --- |
 | **Unreal Engine 5.5–5.8** | `engine="unreal"` → `WBP_<Ad>_build_umg.py` (UMG `WidgetBlueprint`, 9-slice `SlateBrush`, `CanvasPanel`, `Image`, `TextBlock`, `EditableTextBox`, `ScrollBox`, `Slider`, `CheckBox`, `ComboBoxString`) | `export_asset(engine="unreal")`, `export_pbr_maps(engine="unreal")`, `write_engine_helpers("unreal", ...)` |
-| **Unity 6** | `engine="unity"` (UI Toolkit `.uxml` + `.uss` + `Controller.cs`), `engine="unity-ugui"` (C# Canvas/RectTransform oluşturucu) | `UiForgeImporter.cs`, `export_pbr_maps(engine="unity")`, C# token'lar |
-| **Godot 4** | `engine="godot"` → `.tscn` + `_controller.gd` (veri bağlama, `sfx_requested`, gamepad `focus_neighbor_*`, yerel bileşenler) | `<ad>.stylebox.tres`, `export_pbr_maps(engine="godot")` (`CanvasTexture .tres`), GDScript token'lar |
+| **Unity 6** | `engine="unity"` (UI Toolkit `.uxml` + `.uss` + `Controller.cs`), `engine="unity-ugui"` (C# Canvas/RectTransform) + `export_project` (`UiScreenRouter.cs`) | `UiForgeImporter.cs`, `export_pbr_maps(engine="unity")`, C# token'lar |
+| **Godot 4** | `engine="godot"` → `.tscn` (otomatik bağlı `_controller.gd`, veri bağlama, `sfx_requested`, gamepad `focus_neighbor_*`, yerel bileşenler) + `export_project` (`UIManager.gd` + ortak `fonts/`) | `<ad>.stylebox.tres`, `export_pbr_maps(engine="godot")` (`CanvasTexture .tres`), GDScript token'lar |
 | **Roblox Studio** | `engine="roblox"` → `LocalScript` ScreenGui oluşturucu | `UiForgeAssets.luau` (`SliceCenter` / `SliceScale`), Luau token'lar |
-| **C# / .NET Desktop** | `engine="wpf"` (`.xaml` + `.xaml.cs` + `INotifyPropertyChanged` ViewModel), `engine="avalonia"` (`.axaml`), `engine="winui"` (`.xaml`) | Sıfır harici NuGet bağımlılığı |
+| **C# / .NET Desktop** | `engine="wpf"` (`.xaml` + `.xaml.cs` + `INotifyPropertyChanged` ViewModel), `engine="avalonia"` (`.axaml`), `engine="winui"` (`.xaml`) | Sıfır harici NuGet bağımlılığı, tipli veri bağlama |
 | **C++ Desktop** | `engine="qt-qml"` (Qt 6 Quick `.qml`), `engine="imgui"` (tek başlıklı C++17 `_ui.hpp`) | Doğrudan derlenebilir kontroller |
-| **Web & React** | `export_web`, `export_react(css="css" \| "tailwind", typescript=true)` | Canlı `data` prop, `window.uiforgeSetData()`, Web Gamepad API |
+| **Web & React** | `export_web(single_file=true, shared_state=true)` (otomatik WebP PBR), `export_react(css="css" \| "tailwind", typescript=true, scaffold=true)` (Tailwind v4 Vite başlangıç projesi) | Canlı `data` prop, `window.uiforgeSetData()`, `sessionStorage` paylaşımlı durum, Web Gamepad API |
 
 Doğrulama durumu ve sürüm ayrıntıları için [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -130,9 +132,9 @@ Doğrulama durumu ve sürüm ayrıntıları için [COMPATIBILITY.md](COMPATIBILI
 ## 8. Performans, GPU ve Güvenlik
 
 - **OpenCV C++ SIMD (varsayılan):** `distance_field` (`cv2.distanceTransform`, 512×512'de ~2.8 ms), Scharr normal gradyanları, `GaussianBlur`, morfoloji, `remap` cam kırılması ve 3B perspektif homografi yerel AVX2/NEON C++ ile çalışır.
-- **WebGPU WGSL (`[wgpu]` / `[amd]` / `[intel]` / `[apple]`):** `wgpu-py` üzerinden Vulkan / DirectX 12 / Metal için `@compute` shader ve Cook-Torrance PBR hızlandırma (`UIFORGE_MCP_GPU=wgpu`).
+- **WebGPU WGSL (`[wgpu]` / `[amd]` / `[intel]` / `[apple]`):** `wgpu-py` üzerinden Vulkan / DirectX 12 / Metal için `@compute` shader ve Cook-Torrance PBR hızlandırma (`UIFORGE_MCP_GPU=wgpu`) — CPU ve CUDA ile doğrulanmış 3'lü shader & PBR denkliği.
 - **Fused CUDA 12 (`[nvidia]` / `[gpu]`):** CuPy ile 65.536 piksel üstü shader dolgularını tek bir CUDA C++ çekirdeğine derler (`UIFORGE_MCP_GPU=cuda`). `UIFORGE_MCP_GPU=cpu` veya `0` ile CPU'ya sabitlenebilir.
-- **HTTP Güvenliği:** `uiforge-mcp serve --transport http` otomatik olarak `--sandbox-exports` etkinleştirir ve yerel dışı (`0.0.0.0`) bağlamalarda `--auth-token` (`UIFORGE_MCP_AUTH_TOKEN`) zorunlu kılar.
+- **HTTP, XSS ve Atomik İşlem Güvenliği:** `uiforge-mcp serve --transport http` otomatik olarak `--sandbox-exports` etkinleştirir ve yerel dışı (`0.0.0.0`) bağlamalarda büyük/küçük harf duyarsız `Bearer` doğrulamasıyla `--auth-token` (`UIFORGE_MCP_AUTH_TOKEN`) zorunlu kılar. Studio UI, `live_preview`, MCP App ve HTML çıktıları XSS kaçışı + `sandbox` iframe korumalıdır; tüm bileşik canvas işlemleri hata durumunda atomik geri alınır (`rollback`).
 
 ---
 
@@ -153,6 +155,7 @@ Doğrulama durumu ve sürüm ayrıntıları için [COMPATIBILITY.md](COMPATIBILI
 ```bash
 uv venv && uv pip install -e ".[dev]"
 uv run pytest -q
+uv run ruff check src tests
 ```
 
 Katkı kuralları için [CONTRIBUTING.md](../CONTRIBUTING.md), üçüncü parti lisans ve gömülü SIL OFL-1.1 font listesi için [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).

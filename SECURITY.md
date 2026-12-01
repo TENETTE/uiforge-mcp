@@ -12,11 +12,13 @@ You should receive an initial response within a week. Please allow reasonable ti
 UIForge (`uiforge-mcp`) runs 100% locally and can be driven by humans (Studio UI) or by AI models (MCP Mode / Combined Mode) that may have processed untrusted inputs (web pages, SVGs, screenshots, documents). Built-in safeguards include:
 
 - **Offline by default:** Zero outbound network requests. Human Studio UI (`uiforge ui`) and `live_preview` bind exclusively to `127.0.0.1` loopback.
-- **Streamable HTTP authentication & bind guard:** Non-loopback HTTP binds (e.g. `0.0.0.0`) are refused unless `--auth-token` (`UIFORGE_MCP_AUTH_TOKEN`) is supplied. Bearer tokens are checked with constant-time `hmac.compare_digest` via `BearerAuthMiddleware`.
+- **Streamable HTTP authentication & bind guard:** Non-loopback HTTP binds (e.g. `0.0.0.0`) are refused unless `--auth-token` (`UIFORGE_MCP_AUTH_TOKEN`) is supplied. Bearer tokens are checked with case-insensitive scheme parsing and constant-time `hmac.compare_digest` via `BearerAuthMiddleware`.
 - **Export path sandboxing:** `--sandbox-exports` (`UIFORGE_MCP_SANDBOX_EXPORTS=1`, auto-enabled on HTTP transport) confines all file writes strictly inside `<workspace>/exports/`. Studio UI's `/api/export_preview` endpoint independently resolves and rejects any path outside `<workspace>/exports/`.
 - **Sandboxed expression & shader ASTs:** Both `shader.py` and `binding.py` validate ASTs against strict whitelists (no imports, attributes, subscripts, or loops), cap exponentiation (`<= 64`) and string repetition (`<= 4096`), and enforce pixel/work budgets before execution.
 - **Injection-safe code generation:** Identifiers and engine paths embedded into generated Unity C#, Unreal Python, Godot GDScript/`.tscn`, Roblox Luau, C# XAML, Qt QML, Dear ImGui C++, and HTML/React files are validated or safely escaped (`json.loads` / XML / HTML escaping). Generated scripts are written to disk and never executed by the server.
-- **Hardened SVG & atomic persistence:** SVG `DOCTYPE` and `ENTITY` declarations are rejected. `Store` writes JSON atomically via per-call `tempfile.mkstemp` + `os.fsync` + `os.replace` under a re-entrant lock (`RLock`).
+- **Studio UI, MCP App & prototype XSS defense:** Dynamic HTML, attribute, CSS, and inline script interpolations across Human Studio UI (`studio.js`, `studio_ui.py`), SEP-1865 MCP App (`studio_app.py`), `live_preview` (`live.py`), and exported HTML prototypes are HTML-escaped, `</script>`-neutralized, and rendered in sandboxed preview iframes.
+- **Strict HTTP input & upload validation:** Local Studio and Live servers validate query parameters, malformed JSON bodies, and screenshot upload size limits with explicit `400`/`404`/`413` responses and guaranteed temporary-file cleanup.
+- **Hardened SVG & atomic persistence:** SVG `DOCTYPE` and `ENTITY` declarations are rejected. `Store` writes JSON atomically via per-call `tempfile.mkstemp` + `os.fsync` + `os.replace` under a re-entrant lock (`RLock`), and compound canvas mutations roll back atomically on error.
 
 ## What Counts as a Vulnerability
 
