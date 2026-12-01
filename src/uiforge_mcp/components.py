@@ -4,6 +4,7 @@ layout helpers (`in: "<frame>.inner_box"` and `add_stack`) for zero-math atomic 
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -17,9 +18,23 @@ def _rel_lum(bg_color: str, theme_colors: dict | None = None) -> float:
 
     def _lin(c: int) -> float:
         s = c / 255.0
-        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
 
     return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _with_alpha(color_ref: str, alpha: float) -> str:
+    """Safely apply '@alpha' to a color string without creating invalid double-'@' tokens."""
+    s = str(color_ref or "#ffffff").strip()
+    a = max(0.0, min(1.0, float(alpha)))
+    if "@" in s:
+        base, _, prev = s.rpartition("@")
+        try:
+            a = max(0.0, min(1.0, float(prev) * a))
+            s = base.strip()
+        except ValueError:
+            pass
+    return f"{s}@{round(a, 3):g}"
 
 
 def _wcag_ratio(c1: str, c2: str, theme_colors: dict | None = None) -> float:
@@ -184,25 +199,38 @@ def button_operations(
                         break
             acc_hi = _mix_hex(acc, "#ffffff", hi_mix, tc)
         body_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, acc_hi], [0.55, acc], [1, acc_lo]]}
-        stroke_col = f"{acc_hi}@0.85"
+        stroke_col = _with_alpha(acc_hi, 0.85)
         hover_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, _mix_hex(acc, "#ffffff", 0.22, tc)], [1, acc]]}
         press_fill: Any = {"type": "linear", "angle": 90, "stops": [[0, acc_lo], [1, _mix_hex(acc, "#020617", 0.55, tc)]]}
-        glow_col = f"{acc_ref}@0.55"
+        glow_col = _with_alpha(acc_ref, 0.55)
     else:
         if var == "ghost":
-            body_fill = "#0f172a@0.35"
-            stroke_col = f"{acc_ref}@0.55"
-            text_col = _safe_fg(_tok(tc, "text", "#f8fafc"), "#0f172a", tc, 5.2)
-            hover_fill = f"{acc_ref}@0.18"
-            press_fill = f"{acc_ref}@0.28"
-            glow_col = f"{acc_ref}@0.45"
+            bg_theme = tc.get("bg") or tc.get("surface") or "#060b14"
+            try:
+                is_light_bg = _rel_lum(bg_theme, tc) > 0.45
+            except Exception:
+                is_light_bg = False
+            if is_light_bg:
+                body_fill = "#0f172a@0.08"
+                stroke_col = _with_alpha(acc_ref, 0.65)
+                eff_bg = _mix_hex(bg_theme, "#0f172a", 0.08, tc)
+                text_col = _safe_fg(_tok(tc, "text", "#0f172a"), eff_bg, tc, 5.2)
+                hover_fill = _with_alpha(acc_ref, 0.14)
+                press_fill = _with_alpha(acc_ref, 0.24)
+            else:
+                body_fill = "#0f172a@0.35"
+                stroke_col = _with_alpha(acc_ref, 0.55)
+                text_col = _safe_fg(_tok(tc, "text", "#f8fafc"), "#0f172a", tc, 5.2)
+                hover_fill = _with_alpha(acc_ref, 0.18)
+                press_fill = _with_alpha(acc_ref, 0.28)
+            glow_col = _with_alpha(acc_ref, 0.45)
         else:  # secondary
             body_fill = {"type": "linear", "angle": 180, "stops": [[0, "#17253d@0.95"], [1, "#0b1322@0.98"]]}
-            stroke_col = f"{acc_ref}@0.62"
+            stroke_col = _with_alpha(acc_ref, 0.62)
             text_col = _safe_fg(_tok(tc, "text", "#f8fafc"), "#17253d", tc, 5.2)
             hover_fill = {"type": "linear", "angle": 180, "stops": [[0, "#1e3252@0.98"], [1, "#101b30@0.98"]]}
             press_fill = {"type": "linear", "angle": 180, "stops": [[0, "#0b1322"], [1, "#060b14"]]}
-            glow_col = f"{acc_ref}@0.55"
+            glow_col = _with_alpha(acc_ref, 0.55)
 
     body_style: dict[str, Any] = {
         "fill": body_fill,
@@ -230,11 +258,12 @@ def button_operations(
     if keycap:
         kc_txt = str(keycap).upper()
         kc_h = max(20, min(26, ih - 12))
-        kc_w = max(22 if narrow else 30, round(len(kc_txt) * (7.5 if narrow else 9.0) + (10 if narrow else 16)))
+        raw_kc_w = max(22 if narrow else 30, round(len(kc_txt) * (7.5 if narrow else 9.0) + (10 if narrow else 16)))
+        kc_w = min(raw_kc_w, max(20, iw // 2 - kc_pad_r))
         kc_x = ix + iw - kc_w - kc_pad_r
         kc_y = round(iy + (ih - kc_h) * 0.5)
         kc_bg = "#090d16@0.90"
-        kc_bd = "#060b14@0.65" if text_col == "#060b14" else f"{acc_ref}@0.6"
+        kc_bd = "#060b14@0.65" if text_col == "#060b14" else _with_alpha(acc_ref, 0.6)
         kc_ink = "#f8fafc"
         specs.append({
             "type": "rect", "id": f"{base}_keycap", "group": grp, "layer": layer, "_decor": True,
@@ -245,7 +274,7 @@ def button_operations(
             "type": "text", "id": f"{base}_keytxt", "group": grp, "layer": layer, "no_l10n": True,
             "text": kc_txt, "x": round(kc_x + kc_w * 0.5), "y": round(kc_y + kc_h * 0.5),
             "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono",
-            "color": kc_ink,
+            "color": kc_ink, "fit_width": max(14, kc_w - 6),
         })
 
     # Icon + label placement with guaranteed non-overlapping bounds
@@ -395,10 +424,12 @@ def progress_bar_operations(
     ]
 
     if label:
+        lbl_fit = max(24, round(iw * 0.62)) if show_value else iw
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
             "text": _upper_keep_placeholders(label), "x": ix, "y": iy - 6, "anchor": "bottom-left",
             "size": 13, "weight": 700, "font": eff_font, "letter_spacing": 1.6, "color": lbl_col,
+            "fit_width": lbl_fit,
         })
     if show_value:
         m_str = f"{int(round(hi))}" if abs(hi - round(hi)) < 1e-4 else f"{hi:.1f}"
@@ -406,7 +437,7 @@ def progress_bar_operations(
             vtxt = str(value_format)
         elif bv_var and bm_var:
             vtxt = f"{{{bv_var}}} / {{{bm_var}}}"
-        elif bv_var and explicit_num_max:
+        elif bv_var and (explicit_num_max or abs(hi - 100.0) > 1e-4):
             vtxt = f"{{{bv_var}}} / {m_str}"
         elif bv_var:
             vtxt = f"{{{bv_var}}}%"
@@ -423,7 +454,7 @@ def progress_bar_operations(
     bindings: list[dict[str, str]] = []
     if bv_var:
         data_defaults[bv_var] = int(round(val)) if abs(val - round(val)) < 1e-4 else val
-        denom = bm_var if bm_var else f"{hi:g}"
+        denom = f"max(1e-9, {bm_var})" if bm_var else f"{hi:g}"
         if bm_var:
             data_defaults[bm_var] = int(round(hi)) if abs(hi - round(hi)) < 1e-4 else hi
         bindings.append({
@@ -474,7 +505,7 @@ def _resolve_span(val: Any, total: float, offset: float = 0.0) -> float:
     s = str(val).strip().lower()
     if s in ("fill", "100%"):
         return max(8.0, total - offset)
-    m = re.fullmatch(r"fill\s*-\s*(\d+(?:\.\d+)?)", s)
+    m = re.fullmatch(r"(?:fill|100%)\s*-\s*(\d+(?:\.\d+)?)", s)
     if m:
         return max(8.0, total - offset - float(m.group(1)))
     m = re.fullmatch(r"(\d+(?:\.\d+)?)%", s)
@@ -483,56 +514,75 @@ def _resolve_span(val: Any, total: float, offset: float = 0.0) -> float:
     return float(val)
 
 
+def _resolve_coord(val: Any, total: float) -> tuple[float, str | None]:
+    """Resolve a container-relative x/y value; returns (offset_px, alignment_keyword_or_None)."""
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("center", "middle"):
+            return 0.0, "center"
+        if s in ("right", "bottom", "end"):
+            return 0.0, "end"
+        m = re.fullmatch(r"(-?\d+(?:\.\d+)?)%", s)
+        if m:
+            return total * float(m.group(1)) / 100.0, None
+    return float(val), None
+
+
 def apply_in_box(op: str, op_args: dict[str, Any], box: list[float]) -> None:
     """Mutate op_args in-place to translate container-relative coordinates & fill/% sizes into canvas pixels."""
     bx, by, bw, bh = box
     rel_x = 0.0
     rel_y = 0.0
-    center_x = False
-    center_y = False
+    align_x: str | None = None
+    align_y: str | None = None
 
     if "x" in op_args:
-        if isinstance(op_args["x"], str) and op_args["x"].strip().lower() == "center":
-            center_x = True
-        else:
-            rel_x = float(op_args["x"])
+        rel_x, align_x = _resolve_coord(op_args["x"], bw)
     if "y" in op_args:
-        if isinstance(op_args["y"], str) and op_args["y"].strip().lower() in ("center", "middle"):
-            center_y = True
-        else:
-            rel_y = float(op_args["y"])
+        rel_y, align_y = _resolve_coord(op_args["y"], bh)
 
     if "width" in op_args and op_args["width"] is not None:
-        op_args["width"] = round(_resolve_span(op_args["width"], bw, 0.0 if center_x else rel_x), 2)
+        op_args["width"] = round(_resolve_span(op_args["width"], bw, 0.0 if align_x else rel_x), 2)
     if "height" in op_args and op_args["height"] is not None:
-        op_args["height"] = round(_resolve_span(op_args["height"], bh, 0.0 if center_y else rel_y), 2)
+        op_args["height"] = round(_resolve_span(op_args["height"], bh, 0.0 if align_y else rel_y), 2)
 
-    if op in ("add_ellipse", "add_arc", "add_ticks") or ("cx" in op_args and "cy" in op_args):
+    if op in ("add_ellipse", "add_arc", "add_ticks") or ("cx" in op_args or "cy" in op_args):
         if "cx" in op_args:
-            op_args["cx"] = round(bx + (bw * 0.5 if str(op_args["cx"]).lower() == "center" else float(op_args["cx"])), 2)
+            cx_off, cx_al = _resolve_coord(op_args["cx"], bw)
+            op_args["cx"] = round(bx + (bw * 0.5 if cx_al == "center" else bw if cx_al == "end" else cx_off), 2)
         if "cy" in op_args:
-            op_args["cy"] = round(by + (bh * 0.5 if str(op_args["cy"]).lower() in ("center", "middle") else float(op_args["cy"])), 2)
+            cy_off, cy_al = _resolve_coord(op_args["cy"], bh)
+            op_args["cy"] = round(by + (bh * 0.5 if cy_al == "center" else bh if cy_al == "end" else cy_off), 2)
     elif op == "add_line" and op_args.get("points"):
         op_args["points"] = [[round(bx + float(p[0]), 2), round(by + float(p[1]), 2)] for p in op_args["points"]]
     elif op == "add_polygon" and op_args.get("points"):
         op_args["points"] = [[round(bx + float(p[0]), 2), round(by + float(p[1]), 2)] for p in op_args["points"]]
     else:
-        w = float(op_args.get("width", 0) or 0)
-        h = float(op_args.get("height", 0) or 0)
-        if center_x:
+        if op == "add_gauge":
+            w = h = float(op_args.get("radius", 90) or 90) * 2.0
+        elif op == "add_icon":
+            w = h = float(op_args.get("size", 28) or 28)
+        else:
+            w = float(op_args.get("width", 0) or 0)
+            h = float(op_args.get("height", 0) or 0)
+        if align_x == "center":
             if op == "add_text":
                 op_args["x"] = round(bx + bw * 0.5, 2)
                 op_args.setdefault("anchor", "center")
             else:
                 op_args["x"] = round(bx + max(0.0, (bw - w) * 0.5), 2)
+        elif align_x == "end":
+            op_args["x"] = round(bx + max(0.0, bw - w), 2)
         else:
             op_args["x"] = round(bx + rel_x, 2)
-        if center_y:
+        if align_y == "center":
             if op == "add_text":
                 op_args["y"] = round(by + bh * 0.5, 2)
                 op_args.setdefault("anchor", "center")
             else:
                 op_args["y"] = round(by + max(0.0, (bh - h) * 0.5), 2)
+        elif align_y == "end":
+            op_args["y"] = round(by + max(0.0, bh - h), 2)
         else:
             op_args["y"] = round(by + rel_y, 2)
 
@@ -607,11 +657,17 @@ def resolve_split_boxes(
     int_total = int(round(total_main))
     diff = int_total - (sum(resolved) + int_gap * max(0, len(resolved) - 1))
     if diff != 0 and resolved:
-        # Absorb +/-1..2px rounding remainder into the last flex track (or last track)
+        # Absorb rounding remainder into the last flex track (or last track only for sub-track rounding drift,
+        # never distorting explicit fixed-pixel tracks like [200, 200] inside a 1000px container).
         flex_indices = [i for i, fw in enumerate(fr_weights) if fw > 0]
-        adj_i = flex_indices[-1] if flex_indices else (len(resolved) - 1)
-        if resolved[adj_i] + diff >= 8:
-            resolved[adj_i] += diff
+        if flex_indices and fixed_sum <= avail + 1e-6:
+            adj_i = flex_indices[-1]
+            if resolved[adj_i] + diff >= 8:
+                resolved[adj_i] += diff
+        elif not flex_indices and abs(diff) <= len(resolved):
+            adj_i = len(resolved) - 1
+            if resolved[adj_i] + diff >= 8:
+                resolved[adj_i] += diff
 
     boxes: list[list[float]] = []
     cur = int(round(ix if d == "row" else iy))
@@ -668,6 +724,8 @@ def gauge_operations(
     gstyle = str(style or "radial").lower()
     a0 = float(start_angle) if start_angle is not None else (180.0 if gstyle == "semi" else 135.0)
     a1 = float(end_angle) if end_angle is not None else (360.0 if gstyle == "semi" else 405.0)
+    while a1 <= a0:
+        a1 += 360.0
     span = max(30.0, a1 - a0)
     lo, hi = float(min_value), max(float(min_value) + 1e-6, float(max_value))
     val = float(value)
@@ -707,8 +765,9 @@ def gauge_operations(
         },
     ]
 
-    if 0.0 < float(redline) < 1.0:
-        rl_start = round(a0 + span * float(redline), 2)
+    rl = float(redline)
+    if 0.0 < rl < 1.0:
+        rl_start = round(a0 + span * rl, 2)
         specs.append({
             "type": "arc", "id": f"{base}_redline", "group": grp, "layer": layer, "_decor": True,
             "cx": icx, "cy": icy, "radius": round(arc_r - arc_thick * 0.9, 1),
@@ -717,16 +776,18 @@ def gauge_operations(
         })
 
     arc_id = f"{base}_arc"
-    arc_paint: Any = (
-        {"type": "conic", "from": a0, "to": a1, "stops": [[0, acc], [0.65, acc2], [0.85, red_c]]}
-        if 0.0 < float(redline) < 1.0 else acc
-    )
+    if 0.0 < rl < 1.0:
+        rl_mid = max(0.08, min(rl - 0.05, round(rl * 0.78, 3)))
+        rl_end = min(0.98, max(rl_mid + 0.05, round(rl + 0.05, 3)))
+        arc_paint: Any = {"type": "conic", "from": a0, "to": a1, "stops": [[0, acc], [rl_mid, acc2], [rl_end, red_c]]}
+    else:
+        arc_paint = acc
     specs.append({
         "type": "arc", "id": arc_id, "group": grp, "layer": layer,
         "cx": icx, "cy": icy, "radius": arc_r, "start_angle": a0, "end_angle": val_angle,
         "thickness": arc_thick, "cap": "butt" if gstyle == "segmented" else "round",
         **({"dash": [8, 4]} if gstyle == "segmented" else {}),
-        "style": {"fill": arc_paint, "glow": {"color": f"{acc}@0.45", "blur": 10}},
+        "style": {"fill": arc_paint, "glow": {"color": _with_alpha(acc, 0.45), "blur": 10}},
     })
 
     major_n = max(2, int(ticks))
@@ -768,7 +829,7 @@ def gauge_operations(
                 [round(icx + n_len, 1), round(icy + 1.0, 1)],
                 [round(icx - tail, 1), round(icy + 2.6, 1)],
             ],
-            "style": {"fill": red_c, "glow": {"color": f"{red_c}@0.6", "blur": 8}},
+            "style": {"fill": red_c, "glow": {"color": _with_alpha(red_c, 0.6), "blur": 8}},
         })
         specs.append({
             "type": "ellipse", "id": f"{base}_hub", "group": grp, "layer": layer, "_decor": True,
@@ -776,15 +837,15 @@ def gauge_operations(
             "style": {"material": "radial_metal", "stroke": {"color": "#000000@0.65", "width": 1.2}},
         })
 
-    # For semi-circular gauges (upper 180-360 deg), place value & unit cleanly BELOW the hub so nothing collides
+    # Place value & unit cleanly BELOW the hub while clamping inside the face even on compact radii
     if gstyle == "semi":
-        val_sz = max(16, min(28, round(r * 0.25)))
-        val_y = round(icy + max(hub_r + val_sz * 0.72 + 4.0, r * 0.34))
-        unit_y = round(val_y + max(16, round(val_sz * 0.86)))
+        val_sz = max(12 if r < 64 else 16, min(28, round(r * 0.25)))
+        val_y = round(icy + max(hub_r + val_sz * 0.72 + (2.0 if r < 64 else 4.0), r * 0.34))
+        unit_y = min(round(icy + r - 8), round(val_y + max(13 if r < 64 else 16, round(val_sz * 0.86))))
     else:
-        val_sz = max(16, min(30, round(r * 0.25)))
+        val_sz = max(12 if r < 64 else 16, min(30, round(r * 0.25)))
         val_y = round(icy + max(hub_r + val_sz * 0.72 + 2.0, r * 0.35))
-        unit_y = round(val_y + max(17, round(val_sz * 0.88)))
+        unit_y = min(round(icy + r - 8), round(val_y + max(13 if r < 64 else 17, round(val_sz * 0.88))))
     bv_var = _validate_ident(bind_value, "bind_value") if bind_value else None
     val_txt = f"{{{bv_var}}}" if bv_var else (f"{int(round(val))}" if abs(val - round(val)) < 1e-4 else f"{val:.1f}")
     specs.append({
@@ -865,14 +926,14 @@ def slot_operations(
     rad = 8 if corner == "cut" else 10
 
     bg_id = f"{base}_bg"
-    border_c = r_hi if selected else f"{r_col}@0.68"
+    border_c = r_hi if selected else _with_alpha(r_col, 0.68)
     bg_style: dict[str, Any] = {
         "fill": {"type": "linear", "angle": 180, "stops": [[0, "#121c2f@0.95"], [1, "#080e1a@0.98"]]},
         "stroke": {"color": border_c, "width": 2.0 if selected else 1.5, "align": "inside"},
         "shadow": {"color": "#000000@0.5", "blur": 12, "dy": 4},
     }
     if selected:
-        bg_style["glow"] = {"color": f"{r_col}@0.45", "blur": 12}
+        bg_style["glow"] = {"color": _with_alpha(r_col, 0.45), "blur": 12}
 
     specs: list[dict[str, Any]] = [{
         "type": "rect", "id": bg_id, "group": grp, "layer": layer,
@@ -892,12 +953,13 @@ def slot_operations(
             "type": "rect", "id": cd_id, "group": grp, "layer": layer, "clip": bg_id, "_decor": True,
             "x": ix, "y": iy + ih - cd_h, "width": iw, "height": max(0, cd_h),
             "style": {
-                "fill": f"{r_col}@0.16",
-                "stroke": {"color": f"{r_hi}@0.75", "width": 1.5, "align": "inside", "sides": ["top"]},
+                "fill": _with_alpha(r_col, 0.16),
+                "stroke": {"color": _with_alpha(r_hi, 0.75), "width": 1.5, "align": "inside", "sides": ["top"]},
             },
         })
         if bcd_var:
             data_defaults[bcd_var] = cd_frac
+            bindings.append({"target": cd_id, "property": "y", "expr": f"{iy + ih} - clamp({bcd_var}, 0, 1) * {ih}"})
             bindings.append({"target": cd_id, "property": "height", "expr": f"clamp({bcd_var}, 0, 1) * {ih}"})
 
     # Rarity accent left bar
@@ -912,6 +974,12 @@ def slot_operations(
     bdg_str = str(badge).upper() if badge else ""
     kc_w = max(24, round(len(kc_str) * 8.5 + 12)) if kc_str else 0
     bdg_w = max(30, round(len(bdg_str) * 7.8 + 12)) if bdg_str else 0
+    if lay_mode == "square" and kc_str and bdg_str:
+        # Ensure top-left badge and top-right keycap never overlap on narrow square slots
+        max_pair = max(44, iw - 22)
+        if kc_w + bdg_w > max_pair:
+            kc_w = max(20, min(kc_w, round(max_pair * 0.45)))
+            bdg_w = max(22, max_pair - kc_w)
 
     if lay_mode == "square":
         if icon:
@@ -926,13 +994,13 @@ def slot_operations(
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
             "text": _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label),
             "x": round(ix + iw * 0.5), "y": round(iy + ih - (28 if sublabel else 14)), "anchor": "center",
-            "size": 12, "weight": 700, "font": title_font, "color": txt_c, "fit_width": iw - 14,
+            "size": 12, "weight": 700, "font": title_font, "color": txt_c, "fit_width": max(16, iw - 14),
         })
         if sublabel:
             specs.append({
                 "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
                 "text": str(sublabel), "x": round(ix + iw * 0.5), "y": round(iy + ih - 12), "anchor": "center",
-                "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": iw - 14,
+                "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": max(16, iw - 14),
             })
     else:
         lbl_x = ix + 16
@@ -946,7 +1014,7 @@ def slot_operations(
             lbl_x = ix + 15 + isz + 12
         right_reserve = max(kc_w, bdg_w)
         right_pad = (right_reserve + 18) if right_reserve else 14
-        max_w = max(40, iw - (lbl_x - ix) - right_pad)
+        max_w = max(16, iw - (lbl_x - ix) - right_pad)
         lbl_y = round(iy + ih * (0.37 if sublabel else 0.50))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
@@ -969,12 +1037,13 @@ def slot_operations(
         specs.append({
             "type": "rect", "id": f"{base}_tag_bg", "group": grp, "layer": layer, "_decor": True,
             "x": kx, "y": ky, "width": kc_w, "height": kh, "radius": 4,
-            "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{r_col}@0.55", "width": 1, "align": "inside"}},
+            "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(r_col, 0.55), "width": 1, "align": "inside"}},
         })
         specs.append({
             "type": "text", "id": f"{base}_tag_txt", "group": grp, "layer": layer, "no_l10n": True,
             "text": kc_str, "x": round(kx + kc_w * 0.5), "y": round(ky + kh * 0.5),
             "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+            "fit_width": max(14, kc_w - 6),
         })
 
     if bdg_str:
@@ -988,22 +1057,23 @@ def slot_operations(
         specs.append({
             "type": "rect", "id": f"{base}_bdg_bg", "group": grp, "layer": layer, "_decor": True,
             "x": bx, "y": by, "width": bdg_w, "height": bh, "radius": 4,
-            "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{r_hi}@0.65", "width": 1, "align": "inside"}},
+            "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(r_hi, 0.65), "width": 1, "align": "inside"}},
         })
         specs.append({
             "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
             "text": bdg_str, "x": round(bx + bdg_w * 0.5), "y": round(by + bh * 0.5),
             "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+            "fit_width": max(14, bdg_w - 6),
         })
 
     state_rules: list[tuple[str, str, dict]] = []
     if states == "auto" or states is True:
         state_rules = [
             ("hover", bg_id, {"style": {"stroke": {"color": r_hi, "width": 2, "align": "inside"},
-                                        "glow": {"color": f"{r_col}@0.5", "blur": 12}}}),
+                                        "glow": {"color": _with_alpha(r_col, 0.5), "blur": 12}}}),
             ("selected", bg_id, {"style": {"fill": {"type": "linear", "angle": 180, "stops": [[0, "#1c2d4a@0.98"], [1, "#0d1729@0.98"]]},
                                            "stroke": {"color": r_hi, "width": 2.2, "align": "inside"},
-                                           "glow": {"color": f"{r_col}@0.65", "blur": 16}}}),
+                                           "glow": {"color": _with_alpha(r_col, 0.65), "blur": 16}}}),
             ("focused", bg_id, {"style": {"stroke": {"color": "#ffffff", "width": 2, "align": "inside"}}}),
             ("disabled", bg_id, {"style": {"opacity": 0.45}}),
         ]
@@ -1048,14 +1118,19 @@ def tabs_operations(
     g = max(0.0, float(gap))
     base = slugify(id, "tabs") if id else "tabs"
     n = len(items)
-    tab_w = (
-        max(80.0, (float(width) - g * max(0, n - 1)) / n)
-        if width is not None else None
-    )
+    int_gap = round(g)
+    tab_widths: list[int] | None = None
+    if width is not None:
+        req_w = round(float(width))
+        per = max(48.0, (req_w - int_gap * max(0, n - 1)) / n)
+        tab_widths = [max(48, round(per)) for _ in range(n)]
+        diff = req_w - (sum(tab_widths) + int_gap * max(0, n - 1))
+        if diff != 0 and abs(diff) <= n and tab_widths[-1] + diff >= 48:
+            tab_widths[-1] += diff
     var = str(variant or "cut").lower()
     corner = "cut" if var == "cut" else "round"
     tc = (theme.get("colors", {}) if isinstance(theme, dict) else {})
-    acc = tc.get("primary") or "#22d3ee"
+    acc = _tok(tc, "primary", "#22d3ee")
 
     button_calls: list[dict[str, Any]] = []
     extra_specs: list[dict[str, Any]] = []
@@ -1067,9 +1142,9 @@ def tabs_operations(
             lbl = str(raw.get("label") or raw.get("title") or f"Tab {i + 1}")
             ico = raw.get("icon")
             lnk = raw.get("link") or raw.get("target")
-            tid = str(raw.get("id") or f"{base}_{i}")
+            tid = slugify(raw["id"], f"{base}_{i}") if raw.get("id") else f"{base}_{i}"
         is_act = (i == int(active))
-        w = round(tab_w if tab_w is not None else max(116.0, len(lbl) * 10.5 + (48.0 if ico else 32.0)))
+        w = tab_widths[i] if tab_widths is not None else round(max(116.0, len(lbl) * 10.5 + (48.0 if ico else 32.0)))
         btn_var = "primary" if (is_act and var != "underline") else ("ghost" if var == "underline" else "secondary")
         button_calls.append({
             "x": round(cur_x), "y": iy, "width": w, "height": ih,
@@ -1081,10 +1156,11 @@ def tabs_operations(
             extra_specs.append({
                 "type": "rect", "id": f"{tid}_ind", "group": tid, "layer": layer, "_decor": True,
                 "x": round(cur_x + 8), "y": iy + ih - 3, "width": max(16, w - 16), "height": 3, "radius": 2,
-                "style": {"fill": acc, "glow": {"color": f"{acc}@0.6", "blur": 8}},
+                "style": {"fill": acc, "glow": {"color": _with_alpha(acc, 0.6), "blur": 8}},
             })
-        cur_x += w + g
-    total_w = round(cur_x - g - ix, 2)
+        cur_x += w + (int_gap if tab_widths is not None else g)
+    step_g = int_gap if tab_widths is not None else g
+    total_w = round(cur_x - step_g - ix, 2)
     return {
         "button_calls": button_calls,
         "extra_specs": extra_specs,
@@ -1127,14 +1203,14 @@ def stat_card_operations(
     if compact:
         # Auto-fit hug pill (e.g. "14,850 CR" or "ALT 42.8K")
         txt = f"{label}  {value}".strip() if label else str(value)
-        ih = round(float(height)) if height is not None else 36
+        ih = max(24, round(float(height))) if height is not None else 36
         est_w = round(len(txt) * 9.5 + (38 if icon else 26))
-        iw = round(float(width)) if width is not None else max(88, est_w)
+        iw = max(64, round(float(width))) if width is not None else max(88, est_w)
         specs.append({
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
             "x": ix, "y": iy, "width": iw, "height": ih, "radius": 8 if corner == "cut" else round(ih * 0.5),
             "corner": corner,
-            "style": {"fill": "#0b1322@0.94", "stroke": {"color": f"{acc}@0.65", "width": 1.5, "align": "inside"}},
+            "style": {"fill": "#0b1322@0.94", "stroke": {"color": _with_alpha(acc, 0.65), "width": 1.5, "align": "inside"}},
         })
         tx = ix + 14
         if icon:
@@ -1149,18 +1225,18 @@ def stat_card_operations(
             "text": txt, "x": tx if icon else round(ix + iw * 0.5), "y": round(iy + ih * 0.5),
             "anchor": "middle-left" if icon else "center",
             "size": 13, "weight": 700, "font": "JetBrains Mono",
-            "color": txt_c, "fit_width": max(40, iw - (tx - ix) - 10 if icon else iw - 18),
+            "color": txt_c, "fit_width": max(16, iw - (tx - ix) - 10 if icon else iw - 18),
         })
     else:
-        iw = round(float(width)) if width is not None else 250
-        ih = round(float(height)) if height is not None else (84 if subvalue else 74)
+        iw = max(100, round(float(width))) if width is not None else 250
+        ih = max(52, round(float(height))) if height is not None else (84 if subvalue else 74)
         specs.append({
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
             "x": ix, "y": iy, "width": iw, "height": ih, "radius": 8 if corner == "cut" else 10,
             "corner": corner,
             "style": {
                 "fill": {"type": "linear", "angle": 180, "stops": [[0, "#111b2e@0.94"], [1, "#080d18@0.97"]]},
-                "stroke": {"color": f"{acc}@0.42", "width": 1.2, "align": "inside"},
+                "stroke": {"color": _with_alpha(acc, 0.42), "width": 1.2, "align": "inside"},
             },
         })
         specs.append({
@@ -1178,8 +1254,8 @@ def stat_card_operations(
             specs.append(ico_el)
             tx = ix + 16 + isz + 12
         bw = max(36, round(len(str(badge)) * 8.0 + 14)) if badge else 0
-        max_w = max(50, iw - (tx - ix) - 14)
-        lbl_max_w = max(40, max_w - (bw + 8 if bw else 0))
+        max_w = max(16, iw - (tx - ix) - 14)
+        lbl_max_w = max(16, max_w - (bw + 8 if bw else 0))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
             "text": _upper_keep_placeholders(label), "x": tx,
@@ -1207,12 +1283,13 @@ def stat_card_operations(
             specs.append({
                 "type": "rect", "id": f"{base}_bdg", "group": grp, "layer": layer, "_decor": True,
                 "x": bx, "y": by, "width": bw, "height": 20, "radius": 4,
-                "style": {"fill": "#090d16@0.92", "stroke": {"color": f"{acc}@0.55", "width": 1}},
+                "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(acc, 0.55), "width": 1}},
             })
             specs.append({
                 "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
                 "text": _upper_keep_placeholders(badge), "x": round(bx + bw * 0.5), "y": round(by + 10),
                 "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+                "fit_width": max(14, bw - 6),
             })
 
     return {
@@ -1270,15 +1347,42 @@ def estimate_stack_child(child: dict[str, Any], default_w: float | None = None) 
         w = _num_or(child.get("width"), 140.0 if compact else (default_w or 250.0))
         h = _num_or(child.get("height"), 36.0 if compact else (84.0 if has_sub else 74.0))
     elif op == "add_tabs":
-        w = _num_or(child.get("width"), default_w or 360.0)
+        if child.get("width") is not None:
+            w = _num_or(child.get("width"), default_w or 360.0)
+        elif isinstance(child.get("items"), list) and child["items"]:
+            t_gap = _num_or(child.get("gap"), 10.0)
+            est = 0.0
+            for raw_t in child["items"]:
+                if isinstance(raw_t, str):
+                    lbl_t, has_ico = raw_t, False
+                elif isinstance(raw_t, dict):
+                    lbl_t = str(raw_t.get("label") or raw_t.get("title") or "Tab")
+                    has_ico = bool(raw_t.get("icon"))
+                else:
+                    lbl_t, has_ico = str(raw_t), False
+                est += round(max(116.0, len(lbl_t) * 10.5 + (48.0 if has_ico else 32.0)))
+            w = est + t_gap * max(0, len(child["items"]) - 1)
+        else:
+            w = default_w or 360.0
         h = _num_or(child.get("height"), 42.0)
     elif op == "add_gauge":
         rad = _num_or(child.get("radius"), 90.0)
         w, h = rad * 2.0, rad * 2.0
     elif op == "add_text":
         sz = _num_or(child.get("size"), 18.0)
-        w = _num_or(child.get("max_width") or child.get("fit_width"), default_w or max(60.0, len(str(child.get("text", ""))) * sz * 0.58))
-        h = max(sz * 1.3, 18.0)
+        raw_txt = str(child.get("text", ""))
+        lines = raw_txt.split("\n") or [""]
+        longest = max((len(ln) for ln in lines), default=0)
+        w = _num_or(child.get("max_width") or child.get("fit_width"), default_w or max(60.0, longest * sz * 0.58))
+        lh = _num_or(child.get("line_height"), 1.3)
+        mw = child.get("max_width")
+        if mw is not None and _num_or(mw, 0.0) > 0:
+            mw_f = _num_or(mw, 0.0)
+            char_w = max(1.0, sz * 0.58)
+            n_lines = sum(max(1, int(math.ceil(max(1, len(ln)) * char_w / mw_f))) for ln in lines)
+        else:
+            n_lines = len(lines)
+        h = max(sz * lh * n_lines, 18.0)
     elif op == "add_icon":
         sz = _num_or(child.get("size"), 28.0)
         w, h = sz, sz

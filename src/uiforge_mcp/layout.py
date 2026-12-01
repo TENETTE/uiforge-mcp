@@ -49,21 +49,37 @@ def safe_insets(canvas: dict) -> tuple[float, float, float, float] | None:
 
 
 
+_WIDGET_DEFAULTS = {
+    "input": (220.0, 40.0),
+    "scroll": (280.0, 180.0),
+    "slider": (220.0, 28.0),
+    "toggle": (52.0, 28.0),
+    "dropdown": (220.0, 40.0),
+}
+
+
 def _stretch(el: dict, axis: int, delta: float, warnings: list[str]) -> bool:
     """Grow an element along one axis by delta, keeping its start edge. False when the type cannot."""
     t = el["type"]
-    if t in ("rect", "image", "instance"):
+    if t in ("rect", "image", "instance") or t in _WIDGET_DEFAULTS:
         key = "width" if axis == 0 else "height"
-        if el.get(key) is None:
-            return False
-        el[key] = max(0.0, float(el[key]) + delta)
+        cur = el.get(key)
+        if cur is None:
+            if t in _WIDGET_DEFAULTS:
+                cur = _WIDGET_DEFAULTS[t][axis]
+            else:
+                return False
+        el[key] = max(0.0, float(cur) + delta)
         return True
     if t == "ellipse":
         key = "rx" if axis == 0 else "ry"
         if axis == 1 and el.get("ry") is None:
             el["ry"] = float(el["rx"])
-        el[key] = max(0.0, float(el[key]) + delta / 2)
-        el["cx" if axis == 0 else "cy"] = float(el["cx" if axis == 0 else "cy"]) + delta / 2
+        old_r = float(el[key])
+        new_r = max(0.0, old_r + delta / 2)
+        el[key] = new_r
+        ckey = "cx" if axis == 0 else "cy"
+        el[ckey] = float(el[ckey]) + (new_r - old_r)
         return True
     if t == "line" or (t == "polygon" and el.get("points")):
         pts = [[float(p[0]), float(p[1])] for p in el["points"]]
@@ -72,8 +88,9 @@ def _stretch(el: dict, axis: int, delta: float, warnings: list[str]) -> bool:
         span = hi - lo
         if span <= 0:
             return False
+        new_span = max(0.0, span + delta)
         for p in pts:
-            p[axis] = lo + (p[axis] - lo) * (span + delta) / span
+            p[axis] = lo + (p[axis] - lo) * new_span / span
         el["points"] = pts
         return True
     if t == "text" and axis == 0 and el.get("max_width"):
@@ -84,8 +101,12 @@ def _stretch(el: dict, axis: int, delta: float, warnings: list[str]) -> bool:
 
 def apply_resize(canvas: dict, renderer: Renderer, width: int, height: int) -> list[str]:
     """Resize ``canvas`` in place, moving / stretching elements by their pin (default left / top)."""
-    dw, dh = width - float(canvas["width"]), height - float(canvas["height"])
-    sw, sh = width / float(canvas["width"]), height / float(canvas["height"])
+    width, height = int(width), int(height)
+    if width < 1 or height < 1:
+        raise ValueError("Canvas width and height must be at least 1 px")
+    old_w, old_h = float(canvas["width"]), float(canvas["height"])
+    dw, dh = width - old_w, height - old_h
+    sw, sh = (width / old_w if old_w > 0 else 1.0), (height / old_h if old_h > 0 else 1.0)
     warnings: list[str] = []
     boxes = {el["id"]: renderer.element_box(el) for el in canvas["elements"]}
     for el in canvas["elements"]:
@@ -113,7 +134,7 @@ def apply_resize(canvas: dict, renderer: Renderer, width: int, height: int) -> l
             warnings.append(f"{el['id']}: a {el['type']} cannot stretch vertically; it was centred instead")
         if dx or dy:
             shift_element(el, dx, dy)
-    canvas["width"], canvas["height"] = int(width), int(height)
+    canvas["width"], canvas["height"] = width, height
     return warnings
 
 
@@ -158,11 +179,11 @@ def arrange(renderer: Renderer, elements: list[dict], mode: str, gap: float, col
         cx0, cy0, cx1, cy1 = container
         inner_w, inner_h = cx1 - cx0 - 2 * padding, cy1 - cy0 - 2 * padding
         if justify == "space-between" and mode != "column" and cols > 1:
-            gap_x = (inner_w - sum(col_w)) / (cols - 1)
+            gap_x = max(0.0, (inner_w - sum(col_w)) / (cols - 1))
         else:
             gap_x = gap
         if justify == "space-between" and mode == "column" and rows > 1:
-            gap_y = (inner_h - sum(row_h)) / (rows - 1)
+            gap_y = max(0.0, (inner_h - sum(row_h)) / (rows - 1))
         else:
             gap_y = gap
         total_w = sum(col_w) + gap_x * (cols - 1)
@@ -181,6 +202,7 @@ def arrange(renderer: Renderer, elements: list[dict], mode: str, gap: float, col
         gap_x = gap_y = gap
         ox, oy = origin if origin is not None else (boxes[0][0], boxes[0][1])
     moves = []
+    placed_boxes: list[tuple[float, float, float, float]] = []
     y = oy
     for r in range(rows):
         x = ox
@@ -200,9 +222,15 @@ def arrange(renderer: Renderer, elements: list[dict], mode: str, gap: float, col
                 tx = x + (cell_w - w) / 2 if align == "center" else x if align == "start" else x + cell_w - w
                 ty = y + (cell_h - h) / 2 if align == "center" else y if align == "start" else y + cell_h - h
             moves.append((elements[i], tx - boxes[i][0], ty - boxes[i][1]))
+            placed_boxes.append((tx, ty, tx + w, ty + h))
             x += cell_w + gap_x
         y += row_h[r] + gap_y
-    content = (ox, oy, ox + total_w, oy + total_h)
+    content = (
+        min(b[0] for b in placed_boxes),
+        min(b[1] for b in placed_boxes),
+        max(b[2] for b in placed_boxes),
+        max(b[3] for b in placed_boxes),
+    )
     return content, moves
 
 
@@ -210,14 +238,22 @@ def arrange(renderer: Renderer, elements: list[dict], mode: str, gap: float, col
 def scatter_plan(count: int, area: tuple[float, float, float, float], seed: int, min_distance: float,
                  shape: str = "rect") -> list[tuple[float, float]]:
     """Seeded random points inside an area (rect or inscribed ellipse), optionally kept apart."""
+    shp = str(shape or "rect").lower().strip()
+    if shp not in ("rect", "ellipse"):
+        raise ValueError("shape must be 'rect' or 'ellipse'")
+    count = int(count)
+    if count <= 0:
+        return []
     rng = random.Random(seed)
-    x0, y0, x1, y1 = area
+    ax0, ay0, ax1, ay1 = area
+    x0, x1 = (ax0, ax1) if ax0 <= ax1 else (ax1, ax0)
+    y0, y1 = (ay0, ay1) if ay0 <= ay1 else (ay1, ay0)
     pts: list[tuple[float, float]] = []
     tries = 0
     while len(pts) < count and tries < count * 200:
         tries += 1
         x, y = rng.uniform(x0, x1), rng.uniform(y0, y1)
-        if shape == "ellipse":
+        if shp == "ellipse":
             cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
             if rx <= 0 or ry <= 0 or ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1:
                 continue

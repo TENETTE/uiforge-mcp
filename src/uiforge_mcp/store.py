@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -105,10 +106,11 @@ class Store:
             if sf and self._disk_stamps.get(str(strings_file)) != sf:
                 try:
                     data = json.loads(strings_file.read_text(encoding="utf-8"))
-                    self.strings = {"default": data.get("default"), "tables": dict(data.get("tables", {}))}
-                    self._disk_stamps[str(strings_file)] = sf
-                    changed = True
-                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                    if isinstance(data, dict):
+                        self.strings = {"default": data.get("default"), "tables": dict(data.get("tables") or {})}
+                        self._disk_stamps[str(strings_file)] = sf
+                        changed = True
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Could not reload %s: %s", strings_file, exc)
 
             theme_file = self.workspace / "theme.json"
@@ -116,14 +118,15 @@ class Store:
             if tf and self._disk_stamps.get(str(theme_file)) != tf:
                 try:
                     data = json.loads(theme_file.read_text(encoding="utf-8"))
-                    self.theme = {"colors": dict(data.get("colors", {})), "styles": dict(data.get("styles", {})),
-                                  "modes": dict(data.get("modes", {})), "mode": data.get("mode"),
-                                  "numbers": dict(data.get("numbers", {})), "materials": dict(data.get("materials", {})),
-                                  "environment": dict(data.get("environment", {})) if isinstance(data.get("environment"), dict) else {},
-                                  "profile": dict(data.get("profile", {})) if isinstance(data.get("profile"), dict) else {}}
-                    self._disk_stamps[str(theme_file)] = tf
-                    changed = True
-                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                    if isinstance(data, dict):
+                        self.theme = {"colors": dict(data.get("colors") or {}), "styles": dict(data.get("styles") or {}),
+                                      "modes": dict(data.get("modes") or {}), "mode": data.get("mode"),
+                                      "numbers": dict(data.get("numbers") or {}), "materials": dict(data.get("materials") or {}),
+                                      "environment": dict(data.get("environment", {})) if isinstance(data.get("environment"), dict) else {},
+                                      "profile": dict(data.get("profile", {})) if isinstance(data.get("profile"), dict) else {}}
+                        self._disk_stamps[str(theme_file)] = tf
+                        changed = True
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Could not reload %s: %s", theme_file, exc)
 
             if self.projects_dir.is_dir():
@@ -137,12 +140,12 @@ class Store:
                     if self._disk_stamps.get(str(path)) != pf:
                         try:
                             canvas = json.loads(path.read_text(encoding="utf-8"))
-                            if {"id", "width", "height", "elements"} <= set(canvas):
+                            if isinstance(canvas, dict) and {"id", "width", "height", "elements"} <= set(canvas):
                                 self.canvases[canvas["id"]] = canvas
                                 seen_ids.add(canvas["id"])
                                 self._disk_stamps[str(path)] = pf
                                 changed = True
-                        except (OSError, json.JSONDecodeError, ValueError) as exc:
+                        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                             _log.warning("Could not reload %s: %s", path, exc)
                 # Remove canvases deleted on disk by another process
                 for existing_id in list(self.canvases):
@@ -161,29 +164,31 @@ class Store:
             if strings_file.is_file():
                 try:
                     data = json.loads(strings_file.read_text(encoding="utf-8"))
-                    self.strings = {"default": data.get("default"), "tables": dict(data.get("tables", {}))}
-                    self._record_stamp(strings_file)
-                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                    if isinstance(data, dict):
+                        self.strings = {"default": data.get("default"), "tables": dict(data.get("tables") or {})}
+                        self._record_stamp(strings_file)
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Failed to load %s: %s", strings_file, exc)
             theme_file = self.workspace / "theme.json"
             if theme_file.is_file():
                 try:
                     data = json.loads(theme_file.read_text(encoding="utf-8"))
-                    self.theme = {"colors": dict(data.get("colors", {})), "styles": dict(data.get("styles", {})),
-                                  "modes": dict(data.get("modes", {})), "mode": data.get("mode"),
-                                  "numbers": dict(data.get("numbers", {})), "materials": dict(data.get("materials", {})),
-                                  "environment": dict(data.get("environment", {})) if isinstance(data.get("environment"), dict) else {},
-                                  "profile": dict(data.get("profile", {})) if isinstance(data.get("profile"), dict) else {}}
-                    self._record_stamp(theme_file)
-                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                    if isinstance(data, dict):
+                        self.theme = {"colors": dict(data.get("colors") or {}), "styles": dict(data.get("styles") or {}),
+                                      "modes": dict(data.get("modes") or {}), "mode": data.get("mode"),
+                                      "numbers": dict(data.get("numbers") or {}), "materials": dict(data.get("materials") or {}),
+                                      "environment": dict(data.get("environment", {})) if isinstance(data.get("environment"), dict) else {},
+                                      "profile": dict(data.get("profile", {})) if isinstance(data.get("profile"), dict) else {}}
+                        self._record_stamp(theme_file)
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Failed to load %s: %s", theme_file, exc)
             for path in sorted(self.projects_dir.glob("*.json")):
                 try:
                     canvas = json.loads(path.read_text(encoding="utf-8"))
-                    if {"id", "width", "height", "elements"} <= set(canvas):
+                    if isinstance(canvas, dict) and {"id", "width", "height", "elements"} <= set(canvas):
                         self.canvases[canvas["id"]] = canvas
                         self._record_stamp(path)
-                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Failed to load canvas %s: %s", path, exc)
 
     @staticmethod
@@ -261,24 +266,24 @@ class Store:
         Renderer(probe, self.theme, self.fonts, lookup=self.get).render()
 
     def update_canvas(self, canvas: dict, **changes: Any) -> None:
-        self.checkpoint(canvas)
-        for key in ("width", "height"):
-            if changes.get(key) is not None:
-                value = int(changes[key])
-                if not 1 <= value <= MAX_CANVAS:
-                    raise ValueError(f"Canvas size must be between 1 and {MAX_CANVAS} px per side")
-                canvas[key] = value
-        if changes.get("name") is not None:
-            canvas["name"] = str(changes["name"])
-        if "background" in changes:
-            old = canvas.get("background")
-            canvas["background"] = changes["background"]
-            try:
-                self._validate_background(canvas)
-            except Exception:
-                canvas["background"] = old
-                raise
-        self.save_canvas(canvas)
+        with self._lock:
+            sizes: dict[str, int] = {}
+            for key in ("width", "height"):
+                if changes.get(key) is not None:
+                    value = int(changes[key])
+                    if not 1 <= value <= MAX_CANVAS:
+                        raise ValueError(f"Canvas size must be between 1 and {MAX_CANVAS} px per side")
+                    sizes[key] = value
+            if "background" in changes:
+                probe = dict(canvas, **sizes, background=changes["background"])
+                self._validate_background(probe)
+            self.checkpoint(canvas)
+            canvas.update(sizes)
+            if changes.get("name") is not None:
+                canvas["name"] = str(changes["name"])
+            if "background" in changes:
+                canvas["background"] = changes["background"]
+            self.save_canvas(canvas)
 
 
     def _versions(self, cid: str) -> dict:
@@ -297,7 +302,13 @@ class Store:
     def save_version(self, canvas: dict, name: str | None, note: str | None) -> dict:
         with self._lock:
             versions = self._versions(canvas["id"])
-            key = slugify(name or f"v{len(versions) + 1}", "version")
+            if name:
+                key = slugify(name, "version")
+            else:
+                n = len(versions) + 1
+                while f"v{n}" in versions:
+                    n += 1
+                key = f"v{n}"
             if key in versions:
                 raise ValueError(f"version '{key}' already exists - pick another name or delete it first")
             if len(versions) >= MAX_VERSIONS:
@@ -311,29 +322,32 @@ class Store:
             return entry
 
     def list_versions(self, canvas: dict) -> list[dict]:
-        return [{"name": v["name"], "note": v.get("note", ""), "saved": v.get("saved", ""),
-                 "elements": len(v["canvas"].get("elements", []))} for v in self._versions(canvas["id"]).values()]
+        with self._lock:
+            return [{"name": v["name"], "note": v.get("note", ""), "saved": v.get("saved", ""),
+                     "elements": len(v["canvas"].get("elements", []))} for v in self._versions(canvas["id"]).values()]
 
     def restore_version(self, canvas: dict, name: str) -> None:
-        versions = self._versions(canvas["id"])
-        key = slugify(name, "version")
-        if key not in versions:
-            raise ValueError(f"no version '{key}'. Versions: {', '.join(versions) or '(none - save one first)'}")
-        self.checkpoint(canvas)
-        snapshot = copy.deepcopy(versions[key]["canvas"])
-        snapshot["id"] = canvas["id"]
-        canvas.clear()
-        canvas.update(snapshot)
-        self.save_canvas(canvas)
+        with self._lock:
+            versions = self._versions(canvas["id"])
+            key = slugify(name, "version")
+            if key not in versions:
+                raise ValueError(f"no version '{key}'. Versions: {', '.join(versions) or '(none - save one first)'}")
+            self.checkpoint(canvas)
+            snapshot = copy.deepcopy(versions[key]["canvas"])
+            snapshot["id"] = canvas["id"]
+            canvas.clear()
+            canvas.update(snapshot)
+            self.save_canvas(canvas)
 
     def delete_version(self, canvas: dict, name: str) -> None:
-        versions = self._versions(canvas["id"])
-        key = slugify(name, "version")
-        if versions.pop(key, None) is None:
-            raise ValueError(f"no version '{key}'. Versions: {', '.join(versions) or '(none)'}")
-        path = self.projects_dir / "versions" / canvas["id"] / f"{key}.json"
-        if self.persist and path.is_file():
-            path.unlink()
+        with self._lock:
+            versions = self._versions(canvas["id"])
+            key = slugify(name, "version")
+            if versions.pop(key, None) is None:
+                raise ValueError(f"no version '{key}'. Versions: {', '.join(versions) or '(none)'}")
+            path = self.projects_dir / "versions" / canvas["id"] / f"{key}.json"
+            if self.persist and path.is_file():
+                path.unlink()
 
     def delete_canvas(self, canvas: dict) -> None:
         with self._lock:
@@ -341,11 +355,15 @@ class Store:
             self.canvases.pop(cid, None)
             self._undo.pop(cid, None)
             self._redo.pop(cid, None)
+            self._version_mem.pop(cid, None)
             if self.persist:
                 path = self.projects_dir / f"{cid}.json"
                 self._disk_stamps.pop(str(path), None)
                 if path.is_file():
                     path.unlink()
+                vfolder = self.projects_dir / "versions" / cid
+                if vfolder.is_dir():
+                    shutil.rmtree(vfolder, ignore_errors=True)
         self._notify(cid)
 
     def duplicate_canvas(self, canvas: dict, new_name: str) -> dict:
@@ -367,6 +385,15 @@ class Store:
             del stack[:-MAX_UNDO]
             self._redo.pop(canvas["id"], None)
 
+    def _rollback_checkpoint(self, canvas: dict, saved_redo: list[dict] | None) -> None:
+        """Discard the checkpoint taken for a failed edit and restore the redo history it cleared."""
+        with self._lock:
+            stack = self._undo.get(canvas["id"])
+            if stack:
+                stack.pop()
+            if saved_redo:
+                self._redo[canvas["id"]] = saved_redo
+
     def undo(self, canvas: dict) -> bool:
         with self._lock:
             stack = self._undo.get(canvas["id"])
@@ -387,18 +414,21 @@ class Store:
             if not stack:
                 return False
             nxt = stack.pop()
-            self._undo.setdefault(canvas["id"], []).append(copy.deepcopy(canvas))
+            undo_stack = self._undo.setdefault(canvas["id"], [])
+            undo_stack.append(copy.deepcopy(canvas))
+            del undo_stack[:-MAX_UNDO]
             canvas.clear()
             canvas.update(nxt)
             self.save_canvas(canvas)
             return True
 
     def drop_checkpoint(self, canvas: dict) -> None:
-        stack = self._undo.get(canvas["id"])
-        if stack:
-            previous = stack.pop()
-            canvas.clear()
-            canvas.update(previous)
+        with self._lock:
+            stack = self._undo.get(canvas["id"])
+            if stack:
+                previous = stack.pop()
+                canvas.clear()
+                canvas.update(previous)
 
 
     def renderer(self, canvas: dict, scale: float = 1.0, state: str | None = None,
@@ -476,7 +506,48 @@ class Store:
         r.render_element(el)
         return r.warnings
 
-    def add_element(self, canvas: dict, etype: str, props: dict, checkpoint: bool = True) -> tuple[dict, list[str]]:
+    def _validate_clip(self, canvas: dict, el: dict) -> None:
+        clip_id = el.get("clip")
+        if not clip_id:
+            return
+        if clip_id == el["id"]:
+            raise ValueError(f"Element '{el['id']}' cannot clip itself")
+        by_id = {e["id"]: e for e in canvas["elements"]}
+        by_id[el["id"]] = el
+        seen = {el["id"]}
+        cur = clip_id
+        while cur:
+            if cur in seen:
+                raise ValueError(f"Clip cycle detected involving '{el['id']}' and '{cur}'")
+            seen.add(cur)
+            target = by_id.get(cur)
+            if target is None:
+                self.find(canvas, cur)
+            cur = target.get("clip") if target else None
+
+    @staticmethod
+    def _purge_element_refs(canvas: dict, ids: set[str]) -> None:
+        for e in canvas["elements"]:
+            if e.get("clip") in ids:
+                e.pop("clip", None)
+            if isinstance(e.get("layout"), dict) and isinstance(e["layout"].get("children"), list):
+                e["layout"]["children"] = [c for c in e["layout"]["children"] if c not in ids]
+        for anim in canvas.get("animations", {}).values():
+            anim["tracks"] = [t for t in anim["tracks"] if t["target"] not in ids]
+        if isinstance(canvas.get("bindings"), list):
+            canvas["bindings"] = [b for b in canvas["bindings"] if b.get("target") not in ids]
+        if isinstance(canvas.get("states"), dict):
+            for st_map in canvas["states"].values():
+                if isinstance(st_map, dict):
+                    for eid in ids:
+                        st_map.pop(eid, None)
+        if isinstance(canvas.get("links"), dict):
+            for eid in ids:
+                canvas["links"].pop(eid, None)
+        if isinstance(canvas.get("interactions"), list):
+            canvas["interactions"] = [ix for ix in canvas["interactions"] if ix.get("id") not in ids]
+
+    def add_element(self, canvas: dict, etype: str, props: dict, checkpoint: bool = True, *, _save: bool = True) -> tuple[dict, list[str]]:
         with self._lock:
             if etype not in ELEMENT_TYPES:
                 raise ValueError(f"Unknown element type '{etype}'. Types: {', '.join(ELEMENT_TYPES)}")
@@ -484,30 +555,36 @@ class Store:
             el = {"id": self._new_id(canvas, etype, props.pop("id", None)), "type": etype}
             el.update(props)
             if el.get("clip"):
-                self.find(canvas, el["clip"])
+                self._validate_clip(canvas, el)
             if el.get("layer"):
                 el["layer"] = self.get_layer(canvas, el["layer"])["name"]
             elif canvas.get("active_layer") and any(l["name"] == canvas["active_layer"] for l in canvas.get("layers", [])):
                 el["layer"] = canvas["active_layer"]
+            saved_redo = None
             if checkpoint:
+                saved_redo = self._redo.get(canvas["id"])
                 self.checkpoint(canvas)
             canvas["elements"].append(el)
             try:
                 warnings = self._validate(canvas, el)
+                if _save:
+                    self.save_canvas(canvas)
             except Exception:
-                canvas["elements"].remove(el)
+                if el in canvas["elements"]:
+                    canvas["elements"].remove(el)
                 if checkpoint:
-                    self._undo[canvas["id"]].pop()
+                    self._rollback_checkpoint(canvas, saved_redo)
                 raise
-            self.save_canvas(canvas)
             return el, warnings
 
-    def update_element(self, canvas: dict, el: dict, props: dict, checkpoint: bool = True) -> list[str]:
+    def update_element(self, canvas: dict, el: dict, props: dict, checkpoint: bool = True, *, _save: bool = True) -> list[str]:
         with self._lock:
             if "id" in props or "type" in props:
                 raise ValueError("id and type cannot be changed; duplicate or re-add the element instead")
             backup = copy.deepcopy(el)
+            saved_redo = None
             if checkpoint:
+                saved_redo = self._redo.get(canvas["id"])
                 self.checkpoint(canvas)
             for key, value in props.items():
                 if key == "style" and isinstance(value, dict) and isinstance(el.get("style"), (dict, str)):
@@ -524,20 +601,21 @@ class Store:
                     el[key] = value
             try:
                 if el.get("clip"):
-                    self.find(canvas, el["clip"])
+                    self._validate_clip(canvas, el)
                 if el.get("layer"):
                     if str(el["layer"]).lower() == "base":
                         el.pop("layer")
                     else:
                         el["layer"] = self.get_layer(canvas, el["layer"])["name"]
                 warnings = self._validate(canvas, el)
+                if _save:
+                    self.save_canvas(canvas)
             except Exception:
                 el.clear()
                 el.update(backup)
                 if checkpoint:
-                    self._undo[canvas["id"]].pop()
+                    self._rollback_checkpoint(canvas, saved_redo)
                 raise
-            self.save_canvas(canvas)
             return warnings
 
     def delete_elements(self, canvas: dict, elements: list[dict], checkpoint: bool = True) -> list[str]:
@@ -546,11 +624,7 @@ class Store:
                 self.checkpoint(canvas)
             ids = {e["id"] for e in elements}
             canvas["elements"] = [e for e in canvas["elements"] if e["id"] not in ids]
-            for e in canvas["elements"]:
-                if e.get("clip") in ids:
-                    e.pop("clip", None)
-            for anim in canvas.get("animations", {}).values():
-                anim["tracks"] = [t for t in anim["tracks"] if t["target"] not in ids]
+            self._purge_element_refs(canvas, ids)
             self.save_canvas(canvas)
             return sorted(ids)
 
@@ -603,106 +677,118 @@ class Store:
                           pivot: list[float] | None = None, checkpoint: bool = True) -> list[tuple[dict, list[str]]]:
         """Make ``count`` copies. Copy i is moved by (dx*i, dy*i) and, when ``rotate`` is set, turned by
         rotate*i degrees around ``pivot`` (default: the element's own pivot) - a radial array."""
-        count = int(count)
-        if count < 1 or count > 360:
-            raise ValueError("count must be between 1 and 360")
-        rotate = float(rotate or 0)
-        if pivot is not None:
-            try:
-                pivot_xy = (float(pivot[0]), float(pivot[1]))
-            except (TypeError, IndexError, ValueError) as exc:
-                raise ValueError("pivot must be [x, y]") from exc
-        else:
-            pivot_xy = None
-        r = self.renderer(canvas)
-        from .render import resolve_style
-        own = r._pivot(el, r._geom_box(el, resolve_style(el.get("style"), self.theme)))
-        if checkpoint:
-            self.checkpoint(canvas)
-        made: list[tuple[dict, list[str]]] = []
-        try:
-            for i in range(1, count + 1):
-                tmp = copy.deepcopy(el)
-                tmp.pop("id")
-                self.shift(tmp, float(dx) * i, float(dy) * i)
-                if rotate:
-                    angle = rotate * i
-                    px, py = pivot_xy or (own[0] + float(dx) * i, own[1] + float(dy) * i)
-                    cx, cy = own[0] + float(dx) * i, own[1] + float(dy) * i
-                    a = math.radians(angle)
-                    nx = px + (cx - px) * math.cos(a) - (cy - py) * math.sin(a)
-                    ny = py + (cx - px) * math.sin(a) + (cy - py) * math.cos(a)
-                    self.shift(tmp, nx - cx, ny - cy)
-                    tmp["rotation"] = round(float(tmp.get("rotation", 0) or 0) + angle, 4)
-                etype = tmp.pop("type")
-                if new_id:
-                    tmp["id"] = new_id if count == 1 else f"{new_id}_{i}"
-                new_el, warnings = self.add_element(canvas, etype, tmp, checkpoint=False)
-                if props:
-                    warnings = self.update_element(canvas, new_el, props, checkpoint=False)
-                made.append((new_el, warnings))
-        except Exception:
+        with self._lock:
+            count = int(count)
+            if count < 1 or count > 360:
+                raise ValueError("count must be between 1 and 360")
+            rotate = float(rotate or 0)
+            if pivot is not None:
+                try:
+                    pivot_xy = (float(pivot[0]), float(pivot[1]))
+                except (TypeError, IndexError, ValueError) as exc:
+                    raise ValueError("pivot must be [x, y]") from exc
+            else:
+                pivot_xy = None
+            r = self.renderer(canvas)
+            from .render import resolve_style
+            own = r._pivot(el, r._geom_box(el, resolve_style(el.get("style"), self.theme)))
+            saved_redo = self._redo.get(canvas["id"]) if checkpoint else None
             if checkpoint:
-                self.drop_checkpoint(canvas)
+                self.checkpoint(canvas)
+            made: list[tuple[dict, list[str]]] = []
+            try:
+                for i in range(1, count + 1):
+                    tmp = copy.deepcopy(el)
+                    tmp.pop("id")
+                    self.shift(tmp, float(dx) * i, float(dy) * i)
+                    if rotate:
+                        angle = rotate * i
+                        px, py = pivot_xy or (own[0] + float(dx) * i, own[1] + float(dy) * i)
+                        cx, cy = own[0] + float(dx) * i, own[1] + float(dy) * i
+                        a = math.radians(angle)
+                        nx = px + (cx - px) * math.cos(a) - (cy - py) * math.sin(a)
+                        ny = py + (cx - px) * math.sin(a) + (cy - py) * math.cos(a)
+                        self.shift(tmp, nx - cx, ny - cy)
+                        tmp["rotation"] = round(float(tmp.get("rotation", 0) or 0) + angle, 4)
+                    etype = tmp.pop("type")
+                    if new_id:
+                        tmp["id"] = new_id if count == 1 else f"{new_id}_{i}"
+                    new_el, warnings = self.add_element(canvas, etype, tmp, checkpoint=False, _save=False)
+                    if props:
+                        warnings = self.update_element(canvas, new_el, props, checkpoint=False, _save=False)
+                    made.append((new_el, warnings))
                 self.save_canvas(canvas)
-            raise
-        return made
+            except Exception:
+                if checkpoint:
+                    self.drop_checkpoint(canvas)
+                    if saved_redo:
+                        self._redo[canvas["id"]] = saved_redo
+                raise
+            return made
 
     def fit_canvas(self, canvas: dict, padding: float = 0.0, include_animations: bool = True) -> dict:
         """Shrink or grow the canvas to what is actually painted (effects included) plus padding, and
         move every element (and position keyframes) so nothing changes visually."""
-        from .animation import apply_animation
-        frames = [canvas]
-        if include_animations:
+        with self._lock:
+            from .animation import apply_animation
+            frames = [canvas]
+            if include_animations:
+                for anim in (canvas.get("animations") or {}).values():
+                    dur = float(anim.get("duration", 1) or 1)
+                    for j in range(13):
+                        frames.append(apply_animation(canvas, anim, dur * j / 12, self.theme.get("colors", {}))[0])
+            pad_big = 2048
+            box = None
+            for frame in frames:
+                probe = dict(frame, width=frame["width"] + 2 * pad_big, height=frame["height"] + 2 * pad_big,
+                             elements=copy.deepcopy(frame["elements"]))
+                for e in probe["elements"]:
+                    shift_element(e, pad_big, pad_big)
+                img = Renderer(probe, self.theme, self.fonts, 0.5, lookup=self.get).render(include_background=False)
+                bb = img.getchannel("A").point(lambda v: 255 if v > 2 else 0).getbbox()
+                if bb is None:
+                    continue
+                fb = (bb[0] * 2 - pad_big, bb[1] * 2 - pad_big, bb[2] * 2 - pad_big, bb[3] * 2 - pad_big)
+                box = fb if box is None else (min(box[0], fb[0]), min(box[1], fb[1]), max(box[2], fb[2]), max(box[3], fb[3]))
+            if box is None:
+                raise ValueError("nothing is painted on this canvas - add visible elements first")
+            pad = float(padding)
+            x0, y0 = math.floor(box[0] - 1 - pad), math.floor(box[1] - 1 - pad)
+            x1, y1 = math.ceil(box[2] + 1 + pad), math.ceil(box[3] + 1 + pad)
+            w, h = int(x1 - x0), int(y1 - y0)
+            if w < 1 or h < 1:
+                raise ValueError(f"fitted canvas would be {w}x{h} (padding too negative)")
+            if w > MAX_CANVAS or h > MAX_CANVAS:
+                raise ValueError(f"fitted canvas would be {w}x{h}, over the {MAX_CANVAS} limit")
+            dx, dy = -float(x0), -float(y0)
+            self.checkpoint(canvas)
+            for e in canvas["elements"]:
+                shift_element(e, dx, dy)
+            if isinstance(canvas.get("_boxes"), dict):
+                for bk, bval in list(canvas["_boxes"].items()):
+                    if isinstance(bval, list) and len(bval) == 4:
+                        canvas["_boxes"][bk] = [round(float(bval[0]) + dx, 2), round(float(bval[1]) + dy, 2),
+                                                float(bval[2]), float(bval[3])]
+            moved_tracks = 0
             for anim in (canvas.get("animations") or {}).values():
-                dur = float(anim.get("duration", 1) or 1)
-                for j in range(13):
-                    frames.append(apply_animation(canvas, anim, dur * j / 12, self.theme.get("colors", {}))[0])
-        pad_big = 2048
-        box = None
-        for frame in frames:
-            probe = dict(frame, width=frame["width"] + 2 * pad_big, height=frame["height"] + 2 * pad_big,
-                         elements=copy.deepcopy(frame["elements"]))
-            for e in probe["elements"]:
-                shift_element(e, pad_big, pad_big)
-            img = Renderer(probe, self.theme, self.fonts, 0.5, lookup=self.get).render(include_background=False)
-            bb = img.getchannel("A").point(lambda v: 255 if v > 2 else 0).getbbox()
-            if bb is None:
-                continue
-            fb = (bb[0] * 2 - pad_big, bb[1] * 2 - pad_big, bb[2] * 2 - pad_big, bb[3] * 2 - pad_big)
-            box = fb if box is None else (min(box[0], fb[0]), min(box[1], fb[1]), max(box[2], fb[2]), max(box[3], fb[3]))
-        if box is None:
-            raise ValueError("nothing is painted on this canvas - add visible elements first")
-        pad = float(padding)
-        x0, y0 = math.floor(box[0] - 1 - pad), math.floor(box[1] - 1 - pad)
-        x1, y1 = math.ceil(box[2] + 1 + pad), math.ceil(box[3] + 1 + pad)
-        w, h = int(x1 - x0), int(y1 - y0)
-        if w > MAX_CANVAS or h > MAX_CANVAS:
-            raise ValueError(f"fitted canvas would be {w}x{h}, over the {MAX_CANVAS} limit")
-        dx, dy = -float(x0), -float(y0)
-        self.checkpoint(canvas)
-        for e in canvas["elements"]:
-            shift_element(e, dx, dy)
-        moved_tracks = 0
-        for anim in (canvas.get("animations") or {}).values():
-            for track in anim.get("tracks", []):
-                prop = track["property"]
-                for kf in track["keyframes"]:
-                    v = kf["value"]
-                    if prop in ("x", "cx"):
-                        kf["value"] = float(v) + dx
-                    elif prop in ("y", "cy"):
-                        kf["value"] = float(v) + dy
-                    elif prop == "origin" and isinstance(v, (list, tuple)):
-                        kf["value"] = [float(v[0]) + dx, float(v[1]) + dy]
-                    elif prop == "points" and isinstance(v, (list, tuple)):
-                        kf["value"] = [[float(q[0]) + dx, float(q[1]) + dy] for q in v]
-                    else:
-                        continue
-                    moved_tracks += 1
-        canvas["width"], canvas["height"] = w, h
-        self.save_canvas(canvas)
-        return {"width": w, "height": h, "moved_by": [round(dx, 2), round(dy, 2)], "keyframes_moved": moved_tracks}
+                for track in anim.get("tracks", []):
+                    prop = track["property"]
+                    for kf in track["keyframes"]:
+                        v = kf["value"]
+                        if prop in ("x", "cx"):
+                            kf["value"] = float(v) + dx
+                        elif prop in ("y", "cy"):
+                            kf["value"] = float(v) + dy
+                        elif prop == "origin" and isinstance(v, (list, tuple)):
+                            kf["value"] = [float(v[0]) + dx, float(v[1]) + dy]
+                        elif prop == "points" and isinstance(v, (list, tuple)):
+                            kf["value"] = [[float(q[0]) + dx, float(q[1]) + dy] for q in v]
+                        else:
+                            continue
+                        moved_tracks += 1
+            canvas["width"], canvas["height"] = w, h
+            self.save_canvas(canvas)
+            return {"width": w, "height": h, "moved_by": [round(dx, 2), round(dy, 2)], "keyframes_moved": moved_tracks}
 
 
     def get_layer(self, canvas: dict, name: str) -> dict:
@@ -805,28 +891,25 @@ class Store:
         return layer
 
     def delete_layer(self, canvas: dict, layer: dict, keep_elements: bool, *, checkpoint: bool = True) -> list[str]:
-        if checkpoint:
-            self.checkpoint(canvas)
-            layer = self.get_layer(canvas, layer["name"])
-        name = layer["name"]
-        affected = [e["id"] for e in canvas["elements"] if e.get("layer") == name]
-        if keep_elements:
-            for el in canvas["elements"]:
-                if el.get("layer") == name:
-                    el.pop("layer")
-        else:
-            ids = set(affected)
-            canvas["elements"] = [e for e in canvas["elements"] if e["id"] not in ids]
-            for e in canvas["elements"]:
-                if e.get("clip") in ids:
-                    e.pop("clip", None)
-            for anim in canvas.get("animations", {}).values():
-                anim["tracks"] = [t for t in anim["tracks"] if t["target"] not in ids]
-        canvas["layers"] = [l for l in canvas["layers"] if l is not layer]
-        if canvas.get("active_layer") == name:
-            canvas["active_layer"] = canvas["layers"][-1]["name"] if canvas["layers"] else None
-        self.save_canvas(canvas)
-        return affected
+        with self._lock:
+            if checkpoint:
+                self.checkpoint(canvas)
+                layer = self.get_layer(canvas, layer["name"])
+            name = layer["name"]
+            affected = [e["id"] for e in canvas["elements"] if e.get("layer") == name]
+            if keep_elements:
+                for el in canvas["elements"]:
+                    if el.get("layer") == name:
+                        el.pop("layer")
+            else:
+                ids = set(affected)
+                canvas["elements"] = [e for e in canvas["elements"] if e["id"] not in ids]
+                self._purge_element_refs(canvas, ids)
+            canvas["layers"] = [l for l in canvas["layers"] if l is not layer]
+            if canvas.get("active_layer") == name:
+                canvas["active_layer"] = canvas["layers"][-1]["name"] if canvas["layers"] else None
+            self.save_canvas(canvas)
+            return affected
 
     def assign_layer(self, canvas: dict, elements: list[dict], layer_name: str | None) -> None:
         self.checkpoint(canvas)
@@ -934,142 +1017,143 @@ class Store:
                   quality: str | None = None, style_preset: str | None = None,
                   apply_preset_tokens: bool = True) -> None:
         from . import profiles
-        old = copy.deepcopy(self.theme)
-        if replace:
-            self.theme = {"colors": {}, "styles": {}}
-        if quality is not None or style_preset is not None:
-            prof = dict(self.theme.get("profile") or {})
-            if style_preset is not None:
-                norm_sp = profiles.normalize_style_preset(style_preset)
-                if norm_sp:
-                    prof["style_preset"] = norm_sp
-                    if apply_preset_tokens:
-                        sp_data = profiles.STYLE_PRESETS[norm_sp]
-                        colors = {**sp_data["colors"], **(colors or {})}
-                        numbers = {**sp_data["numbers"], **(numbers or {})}
-                        styles = {**sp_data["styles"], **(styles or {})}
-                else:
-                    prof.pop("style_preset", None)
-            if quality is not None:
-                norm_q = profiles.normalize_quality(quality)
-                if norm_q:
-                    prof["quality"] = norm_q
-                else:
-                    prof.pop("quality", None)
-            if prof:
-                self.theme["profile"] = prof
-            else:
-                self.theme.pop("profile", None)
-        if environment is not None:
-            if not isinstance(environment, dict):
-                self.theme = old
-                raise ValueError('environment must be an object, e.g. {"env_map": "studio.hdr", "rotation": 45, "intensity": 1.1}')
-            if not environment:
-                self.theme.pop("environment", None)
-            else:
-                merged_env = dict(self.theme.get("environment") or {})
-                for ek, ev in environment.items():
-                    if ev is None:
-                        merged_env.pop(ek, None)
+        with self._lock:
+            old = copy.deepcopy(self.theme)
+            if replace:
+                self.theme = {"colors": {}, "styles": {}}
+            if quality is not None or style_preset is not None:
+                prof = dict(self.theme.get("profile") or {})
+                if style_preset is not None:
+                    norm_sp = profiles.normalize_style_preset(style_preset)
+                    if norm_sp:
+                        prof["style_preset"] = norm_sp
+                        if apply_preset_tokens:
+                            sp_data = profiles.STYLE_PRESETS[norm_sp]
+                            colors = {**copy.deepcopy(sp_data["colors"]), **(colors or {})}
+                            numbers = {**copy.deepcopy(sp_data["numbers"]), **(numbers or {})}
+                            styles = {**copy.deepcopy(sp_data["styles"]), **(styles or {})}
                     else:
-                        merged_env[ek] = ev
-                if merged_env.get("env_map"):
-                    ep = Path(str(merged_env["env_map"])).expanduser()
-                    if not ep.is_file():
-                        self.theme = old
-                        raise ValueError(f"environment.env_map file not found: {ep}")
-                    merged_env["env_map"] = str(ep.resolve())
-                if merged_env:
-                    self.theme["environment"] = merged_env
+                        prof.pop("style_preset", None)
+                if quality is not None:
+                    norm_q = profiles.normalize_quality(quality)
+                    if norm_q:
+                        prof["quality"] = norm_q
+                    else:
+                        prof.pop("quality", None)
+                if prof:
+                    self.theme["profile"] = prof
                 else:
+                    self.theme.pop("profile", None)
+            if environment is not None:
+                if not isinstance(environment, dict):
+                    self.theme = old
+                    raise ValueError('environment must be an object, e.g. {"env_map": "studio.hdr", "rotation": 45, "intensity": 1.1}')
+                if not environment:
                     self.theme.pop("environment", None)
-        if materials:
-            own = self.theme.setdefault("materials", {})
-            for key, value in materials.items():
+                else:
+                    merged_env = dict(self.theme.get("environment") or {})
+                    for ek, ev in environment.items():
+                        if ev is None:
+                            merged_env.pop(ek, None)
+                        else:
+                            merged_env[ek] = ev
+                    if merged_env.get("env_map"):
+                        ep = Path(str(merged_env["env_map"])).expanduser()
+                        if not ep.is_file():
+                            self.theme = old
+                            raise ValueError(f"environment.env_map file not found: {ep}")
+                        merged_env["env_map"] = str(ep.resolve())
+                    if merged_env:
+                        self.theme["environment"] = merged_env
+                    else:
+                        self.theme.pop("environment", None)
+            if materials:
+                own = self.theme.setdefault("materials", {})
+                for key, value in materials.items():
+                    if value is None:
+                        own.pop(key, None)
+                    elif not isinstance(value, dict):
+                        self.theme = old
+                        raise ValueError(f"material '{key}' must be a style object, e.g. "
+                                         '{"material": "wood", "color": "#5a3a22"} or {"fill": {"type": "shader", ...}}')
+                    else:
+                        own[key] = value
+                try:
+                    from .materials import expand
+                    for key in materials:
+                        if materials[key] is not None:
+                            expand(key, self.theme)
+                except ValueError:
+                    self.theme = old
+                    raise
+            theme_numbers = self.theme.setdefault("numbers", {})
+            for key, value in (numbers or {}).items():
                 if value is None:
-                    own.pop(key, None)
+                    theme_numbers.pop(key, None)
+                elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    self.theme = old
+                    raise ValueError(f"number token '{key}' must be a finite number (spacing, radius, size...), got {value!r}")
+                else:
+                    theme_numbers[key] = value
+            theme_modes = self.theme.setdefault("modes", {})
+            for name, values in (modes or {}).items():
+                if values is None:
+                    theme_modes.pop(name, None)
+                    continue
+                if not isinstance(values, dict):
+                    self.theme = old
+                    raise ValueError(f"mode '{name}' must be an object of colour overrides, e.g. {{\"bg\": \"#ffffff\"}}")
+                merged = dict(theme_modes.get(name) or {})
+                for key, value in values.items():
+                    if value is None:
+                        merged.pop(key, None)
+                    else:
+                        merged[key] = value
+                theme_modes[name] = merged
+            if mode is not None:
+                if mode and mode not in theme_modes:
+                    self.theme = old
+                    raise ValueError(f"no mode '{mode}'. Modes: {', '.join(sorted(theme_modes)) or '(none)'} - "
+                                     "define it with modes={...} first; mode='' goes back to the base colours")
+                self.theme["mode"] = mode or None
+            for key, value in (colors or {}).items():
+                if value is None:
+                    self.theme["colors"].pop(key, None)
+                else:
+                    self.theme["colors"][key] = value
+            for key, value in (styles or {}).items():
+                if value is None:
+                    self.theme["styles"].pop(key, None)
                 elif not isinstance(value, dict):
                     self.theme = old
-                    raise ValueError(f"material '{key}' must be a style object, e.g. "
-                                     '{"material": "wood", "color": "#5a3a22"} or {"fill": {"type": "shader", ...}}')
+                    raise ValueError(f"Theme style '{key}' must be an object")
                 else:
-                    own[key] = value
+                    self.theme["styles"][key] = value
             try:
-                from .materials import expand
-                for key in materials:
-                    if materials[key] is not None:
-                        expand(key, self.theme)
-            except ValueError:
+                from .colors import parse_color
+                from .render import resolve_style
+                for value in self.theme["colors"].values():
+                    parse_color(value, self.theme["colors"])
+                for name, values in self.theme.get("modes", {}).items():
+                    palette = {**self.theme["colors"], **values}
+                    for key, value in values.items():
+                        if isinstance(value, (int, float)) and not isinstance(value, bool):
+                            continue
+                        try:
+                            parse_color(value, palette)
+                        except ValueError as exc:
+                            raise ValueError(f"mode '{name}', colour '{key}': {exc}") from exc
+                probe = {"id": "theme_probe", "width": 16, "height": 16, "background": None, "elements": []}
+                for name in self.theme["styles"]:
+                    st = resolve_style(name, self.theme)
+                    shape_style = {k: v for k, v in st.items() if k not in ("font", "weight", "size", "letter_spacing",
+                                                                           "line_height", "uppercase", "italic")}
+                    el = {"id": "p", "type": "rect", "x": 2, "y": 2, "width": 12, "height": 12, "style": shape_style}
+                    probe["elements"] = [el]
+                    Renderer(probe, self.theme, self.fonts, lookup=self.get).render()
+                    if st.get("font"):
+                        self.fonts.resolve(st["font"], 400)
+            except Exception as exc:
                 self.theme = old
-                raise
-        theme_numbers = self.theme.setdefault("numbers", {})
-        for key, value in (numbers or {}).items():
-            if value is None:
-                theme_numbers.pop(key, None)
-            elif isinstance(value, bool) or not isinstance(value, (int, float)):
-                self.theme = old
-                raise ValueError(f"number token '{key}' must be a number (spacing, radius, size...), got {value!r}")
-            else:
-                theme_numbers[key] = value
-        theme_modes = self.theme.setdefault("modes", {})
-        for name, values in (modes or {}).items():
-            if values is None:
-                theme_modes.pop(name, None)
-                continue
-            if not isinstance(values, dict):
-                self.theme = old
-                raise ValueError(f"mode '{name}' must be an object of colour overrides, e.g. {{\"bg\": \"#ffffff\"}}")
-            merged = dict(theme_modes.get(name) or {})
-            for key, value in values.items():
-                if value is None:
-                    merged.pop(key, None)
-                else:
-                    merged[key] = value
-            theme_modes[name] = merged
-        if mode is not None:
-            if mode and mode not in theme_modes:
-                self.theme = old
-                raise ValueError(f"no mode '{mode}'. Modes: {', '.join(sorted(theme_modes)) or '(none)'} - "
-                                 "define it with modes={...} first; mode='' goes back to the base colours")
-            self.theme["mode"] = mode or None
-        for key, value in (colors or {}).items():
-            if value is None:
-                self.theme["colors"].pop(key, None)
-            else:
-                self.theme["colors"][key] = value
-        for key, value in (styles or {}).items():
-            if value is None:
-                self.theme["styles"].pop(key, None)
-            elif not isinstance(value, dict):
-                self.theme = old
-                raise ValueError(f"Theme style '{key}' must be an object")
-            else:
-                self.theme["styles"][key] = value
-        try:
-            from .colors import parse_color
-            from .render import resolve_style
-            for value in self.theme["colors"].values():
-                parse_color(value, self.theme["colors"])
-            for name, values in self.theme.get("modes", {}).items():
-                palette = {**self.theme["colors"], **values}
-                for key, value in values.items():
-                    if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        continue
-                    try:
-                        parse_color(value, palette)
-                    except ValueError as exc:
-                        raise ValueError(f"mode '{name}', colour '{key}': {exc}") from exc
-            probe = {"id": "theme_probe", "width": 16, "height": 16, "background": None, "elements": []}
-            for name in self.theme["styles"]:
-                st = resolve_style(name, self.theme)
-                shape_style = {k: v for k, v in st.items() if k not in ("font", "weight", "size", "letter_spacing",
-                                                                       "line_height", "uppercase", "italic")}
-                el = {"id": "p", "type": "rect", "x": 2, "y": 2, "width": 12, "height": 12, "style": shape_style}
-                probe["elements"] = [el]
-                Renderer(probe, self.theme, self.fonts, lookup=self.get).render()
-                if st.get("font"):
-                    self.fonts.resolve(st["font"], 400)
-        except Exception as exc:
-            self.theme = old
-            raise ValueError(f"Theme rejected: {exc}") from exc
-        self.save_theme()
+                raise ValueError(f"Theme rejected: {exc}") from exc
+            self.save_theme()

@@ -17,13 +17,13 @@ from typing import Any
 
 from .render import shift_element
 
-_SIZED = {"rect", "image", "instance"}
+_SIZED = {"rect", "image", "instance", "input", "scroll", "slider", "toggle", "dropdown"}
 
 
 def _pad(value: Any) -> tuple[float, float, float, float]:
     if value is None:
         return 0.0, 0.0, 0.0, 0.0
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         v = float(value)
         return v, v, v, v
     vals = [float(v) for v in value]
@@ -34,7 +34,7 @@ def _pad(value: Any) -> tuple[float, float, float, float]:
     raise ValueError("layout padding must be a number, [vertical, horizontal] or [top, right, bottom, left]")
 
 
-def _items(canvas: dict, spec: dict) -> list[list[dict]]:
+def _items(canvas: dict, spec: dict, *, include_absolute: bool = False) -> list[list[dict]]:
     by_id = {e["id"]: e for e in canvas["elements"]}
     out = []
     for ref in spec.get("children") or []:
@@ -43,10 +43,25 @@ def _items(canvas: dict, spec: dict) -> list[list[dict]]:
             members = [e for e in canvas["elements"] if e.get("group") == ref[6:] and e.get("visible", True)]
         else:
             members = [by_id[ref]] if ref in by_id and by_id[ref].get("visible", True) else []
-        members = [m for m in members if not m.get("absolute")]
+        if not include_absolute:
+            members = [m for m in members if not m.get("absolute")]
         if members:
             out.append(members)
     return out
+
+
+def _shift_tree(canvas: dict, el: dict, dx: float, dy: float, seen: set[str]) -> None:
+    """Shift an element and, if it is a nested layout container, all its layout descendants once."""
+    eid = el.get("id")
+    if eid in seen:
+        return
+    if eid is not None:
+        seen.add(eid)
+    shift_element(el, dx, dy)
+    if isinstance(el.get("layout"), dict):
+        for members in _items(canvas, el["layout"], include_absolute=True):
+            for child in members:
+                _shift_tree(canvas, child, dx, dy, seen)
 
 
 def _union(r, members: list[dict]) -> tuple[float, float, float, float]:
@@ -78,7 +93,8 @@ def _clamp(v: float, size: dict, axis: str) -> float:
     return v
 
 
-def _flow(store, canvas: dict, cont: dict) -> None:
+def _flow(store, canvas: dict, cont: dict) -> bool:
+    """Flow one container. Returns True if any child container was moved or resized."""
     spec = cont["layout"]
     mode = str(spec.get("mode", "row")).lower()
     if mode not in ("row", "column", "grid"):
@@ -92,10 +108,10 @@ def _flow(store, canvas: dict, cont: dict) -> None:
     hug_h = hug is True or hug == "height"
     items = _items(canvas, spec)
     if not items:
-        return
+        return False
     r = store.renderer(canvas)
     x0, y0, x1, y1 = r.element_box(cont)
-    inner_w, inner_h = x1 - x0 - pl - pr, y1 - y0 - pt - pb
+    inner_w, inner_h = max(0.0, x1 - x0 - pl - pr), max(0.0, y1 - y0 - pt - pb)
 
     main = "width" if mode != "column" else "height"
     cross = "height" if main == "width" else "width"
@@ -118,28 +134,54 @@ def _flow(store, canvas: dict, cont: dict) -> None:
         mi = 0 if main == "width" else 1
         avail = (inner_w if main == "width" else inner_h) - gap * (len(items) - 1)
         fixed = sum(s[mi] for j, s in enumerate(sizes) if j not in fill_main)
-        share = max(0.0, (avail - fixed) / len(fill_main))
-        for i in fill_main:
-            size = items[i][0].get("layout_size") or {}
-            sizes[i][mi] = _clamp(share, size, main)
+        remaining = list(fill_main)
+        while remaining:
+            share = max(0.0, (avail - fixed) / len(remaining))
+            frozen = []
+            for i in remaining:
+                size = items[i][0].get("layout_size") or {}
+                clamped = _clamp(share, size, main)
+                if abs(clamped - share) > 1e-6:
+                    sizes[i][mi] = clamped
+                    fixed += clamped
+                    frozen.append(i)
+            if not frozen:
+                for i in remaining:
+                    sizes[i][mi] = share
+                break
+            remaining = [i for i in remaining if i not in frozen]
     if mode == "grid":
         cols = max(1, int(spec.get("columns") or 2))
-        cell_w = (sizes and max(s[0] for s in sizes)) if hug_w else (inner_w - gap * (cols - 1)) / cols
+        if hug_w:
+            per_col = []
+            for i, members in enumerate(items):
+                span = members[0].get("span") or [1, 1] if len(members) == 1 else [1, 1]
+                cs = max(1, min(cols, int(span[0])))
+                per_col.append(max(0.0, (sizes[i][0] - gap * (cs - 1)) / cs))
+            cell_w = max(per_col) if per_col else 0.0
+        else:
+            cell_w = max(0.0, (inner_w - gap * (cols - 1)) / cols)
+
+    nested_changed = False
     for i, members in enumerate(items):
         if len(members) != 1:
             continue
         el = members[0]
         size = el.get("layout_size") or {}
         want_w, want_h = sizes[i]
-        if mode == "grid" and (size.get("width") == "fill" or size.get("height") == "fill"):
+        if mode == "grid" and size.get("width") == "fill":
             span = el.get("span") or [1, 1]
-            if size.get("width") == "fill":
-                want_w = cell_w * int(span[0]) + gap * (int(span[0]) - 1)
+            cs = max(1, min(cols, int(span[0])))
+            want_w = _clamp(cell_w * cs + gap * (cs - 1), size, "width")
         if any(isinstance(size.get(a), (int, float)) or size.get(a) == "fill" or size.get(f"min_{a}") is not None
                or size.get(f"max_{a}") is not None for a in ("width", "height")):
             cur = r.element_box(el)
-            _resize(el, want_w if abs(want_w - (cur[2] - cur[0])) > 1e-6 else None,
-                    want_h if abs(want_h - (cur[3] - cur[1])) > 1e-6 and el["type"] != "text" else None)
+            dw = want_w if abs(want_w - (cur[2] - cur[0])) > 1e-6 else None
+            dh = want_h if abs(want_h - (cur[3] - cur[1])) > 1e-6 and el["type"] != "text" else None
+            if dw is not None or dh is not None:
+                _resize(el, dw, dh)
+                if isinstance(el.get("layout"), dict):
+                    nested_changed = True
 
     r = store.renderer(canvas)
     boxes = [_union(r, m) for m in items]
@@ -148,7 +190,15 @@ def _flow(store, canvas: dict, cont: dict) -> None:
     targets: list[tuple[float, float]] = []
     if mode == "grid":
         cols = max(1, int(spec.get("columns") or 2))
-        cell_w = max(s[0] for s in sizes) if hug_w else (inner_w - gap * (cols - 1)) / cols
+        if hug_w:
+            per_col = []
+            for members, (w, _) in zip(items, sizes):
+                span = members[0].get("span") or [1, 1] if len(members) == 1 else [1, 1]
+                cs = max(1, min(cols, int(span[0])))
+                per_col.append(max(0.0, (w - gap * (cs - 1)) / cs))
+            cell_w = max(per_col) if per_col else 0.0
+        else:
+            cell_w = max(0.0, (inner_w - gap * (cols - 1)) / cols)
         taken: set[tuple[int, int]] = set()
         placed = []
         for i, members in enumerate(items):
@@ -168,9 +218,27 @@ def _flow(store, canvas: dict, cont: dict) -> None:
         n_rows = max(p[0] + p[3] for p in placed)
         row_h = [0.0] * n_rows
         for (row, _, _, rs), (_, h) in zip(placed, sizes):
-            per = (h - gap * (rs - 1)) / rs
+            per = max(0.0, (h - gap * (rs - 1)) / rs)
             for dr in range(rs):
                 row_h[row + dr] = max(row_h[row + dr], per)
+        # Apply height: "fill" for grid items now that row heights are known
+        grid_h_resized = False
+        for idx_i, (members, (row, _, _, rs)) in enumerate(zip(items, placed)):
+            if len(members) != 1:
+                continue
+            el = members[0]
+            size = el.get("layout_size") or {}
+            if size.get("height") == "fill" and el["type"] != "text":
+                span_h = _clamp(sum(row_h[row:row + rs]) + gap * (rs - 1), size, "height")
+                if abs(span_h - sizes[idx_i][1]) > 1e-6:
+                    _resize(el, None, span_h)
+                    grid_h_resized = True
+                    if isinstance(el.get("layout"), dict):
+                        nested_changed = True
+        if grid_h_resized:
+            r = store.renderer(canvas)
+            boxes = [_union(r, m) for m in items]
+            sizes = [(b[2] - b[0], b[3] - b[1]) for b in boxes]
         row_y = [oy + sum(row_h[:k]) + gap * k for k in range(n_rows)]
         for (row, col, cs, rs), (w, h) in zip(placed, sizes):
             cx = ox + col * (cell_w + gap)
@@ -207,8 +275,16 @@ def _flow(store, canvas: dict, cont: dict) -> None:
                 start = free / 2
             elif justify == "end":
                 start = free
-            elif justify == "space-between" and len(line) > 1 and not hugging:
+            elif justify == "space-between" and len(line) > 1 and not hugging and free > 0:
                 step_gap = gap + free / (len(line) - 1)
+            elif justify == "space-around" and len(line) > 0 and not hugging and free > 0:
+                extra = free / len(line)
+                start = extra / 2
+                step_gap = gap + extra
+            elif justify == "space-evenly" and len(line) > 0 and not hugging and free > 0:
+                extra = free / (len(line) + 1)
+                start = extra
+                step_gap = gap + extra
             pos = (ox if horizontal else oy) + start
             cross_room = line_cross if (len(lines) > 1 or (hug_h if horizontal else hug_w)) else (inner_h if horizontal else inner_w)
             for i, m, c in zip(line, mains, crosses):
@@ -226,18 +302,23 @@ def _flow(store, canvas: dict, cont: dict) -> None:
     for members, box, (tx, ty) in zip(items, boxes, targets):
         dx, dy = tx - box[0], ty - box[1]
         if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+            seen: set[str] = set()
             for m in members:
-                shift_element(m, dx, dy)
+                if isinstance(m.get("layout"), dict):
+                    nested_changed = True
+                _shift_tree(canvas, m, dx, dy, seen)
 
     if (hug_w or hug_h) and cont["type"] == "rect":
+        csize = cont.get("layout_size") or {}
         if hug_w:
-            cont["width"] = round(content[2] - content[0] + pl + pr, 3)
+            cont["width"] = round(max(0.0, _clamp(content[2] - content[0] + pl + pr, csize, "width")), 3)
         if hug_h:
-            cont["height"] = round(content[3] - content[1] + pt + pb, 3)
+            cont["height"] = round(max(0.0, _clamp(content[3] - content[1] + pt + pb, csize, "height")), 3)
+    return nested_changed
 
 
 def reflow(store, canvas: dict) -> None:
-    """Re-flow every auto-layout container, innermost first (a container may itself be a child)."""
+    """Re-flow every auto-layout container, innermost first, then converge nested containers."""
     containers = [e for e in canvas["elements"] if isinstance(e.get("layout"), dict)]
     if not containers:
         return
@@ -246,18 +327,31 @@ def reflow(store, canvas: dict) -> None:
         for members in _items(canvas, c["layout"]):
             for m in members:
                 child_of.setdefault(m["id"], set()).add(c["id"])
-    done: set[str] = set()
+
+    # Topological order: innermost containers first
+    ordered: list[dict] = []
     pending = list(containers)
     while pending:
         progress = False
         for c in list(pending):
             inner = [o for o in pending if o is not c and c["id"] in child_of.get(o["id"], set())]
             if not inner:
-                _flow(store, canvas, c)
-                done.add(c["id"])
+                ordered.append(c)
                 pending.remove(c)
                 progress = True
         if not progress:
-            for c in pending:
-                _flow(store, canvas, c)
+            ordered.extend(pending)
             break
+
+    # Pass 1: bottom-up (innermost first) to resolve intrinsic/hugged sizes
+    nested_changed = False
+    for c in ordered:
+        if _flow(store, canvas, c):
+            nested_changed = True
+
+    # Pass 2: if any outer container resized or moved an inner container, propagate top-down then re-settle
+    if nested_changed:
+        for c in reversed(ordered):
+            _flow(store, canvas, c)
+        for c in ordered:
+            _flow(store, canvas, c)

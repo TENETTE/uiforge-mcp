@@ -42,8 +42,8 @@ _RAW_ICONS: dict[str, tuple[str, str, str]] = {
     "trash": ("M4 6 H20 M9 6 V4 H15 V6 M6 6 L7 20 H17 L18 6 M10 10 V16 M14 10 V16", "stroke", "action,delete,remove"),
     "edit": ("M4 20 H8 L19 9 L15 5 L4 16 Z M13.5 6.5 L17.5 10.5", "stroke", "action,pencil,write"),
     "save": ("M5 3 H16 L20 7 V20 H5 Z M8 3 V9 H15 V3 M8 14 H17 V20 H8 Z", "stroke", "action,floppy,disk"),
-    "more_horiz": ("M5 12 A1.5 1.5 0 1 0 5 12.01 M12 12 A1.5 1.5 0 1 0 12 12.01 M19 12 A1.5 1.5 0 1 0 19 12.01", "stroke", "ui,dots,ellipsis"),
-    "more_vert": ("M12 5 A1.5 1.5 0 1 0 12 5.01 M12 12 A1.5 1.5 0 1 0 12 12.01 M12 19 A1.5 1.5 0 1 0 12 19.01", "stroke", "ui,dots,kebab"),
+    "more_horiz": ("M5 10.5 A1.5 1.5 0 1 0 5 13.5 A1.5 1.5 0 1 0 5 10.5 Z M12 10.5 A1.5 1.5 0 1 0 12 13.5 A1.5 1.5 0 1 0 12 10.5 Z M19 10.5 A1.5 1.5 0 1 0 19 13.5 A1.5 1.5 0 1 0 19 10.5 Z", "stroke", "ui,dots,ellipsis"),
+    "more_vert": ("M12 3.5 A1.5 1.5 0 1 0 12 6.5 A1.5 1.5 0 1 0 12 3.5 Z M12 10.5 A1.5 1.5 0 1 0 12 13.5 A1.5 1.5 0 1 0 12 10.5 Z M12 17.5 A1.5 1.5 0 1 0 12 20.5 A1.5 1.5 0 1 0 12 17.5 Z", "stroke", "ui,dots,kebab"),
     "maximize": ("M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15", "stroke", "ui,fullscreen,expand"),
     "minimize": ("M9 4 V9 H4 M15 4 V9 H20 M20 15 H15 V20 M4 15 H9 V20", "stroke", "ui,collapse,shrink"),
 
@@ -81,16 +81,16 @@ _RAW_ICONS: dict[str, tuple[str, str, str]] = {
     "power": ("M12 3 V11 M7.2 6.2 A7.5 7.5 0 1 0 16.8 6.2", "stroke", "system,shutdown,exit,quit"),
     "sun": ("M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z M12 2.5 V5 M12 19 V21.5 M2.5 12 H5 M19 12 H21.5 M5.3 5.3 L7.1 7.1 M16.9 16.9 L18.7 18.7 M18.7 5.3 L16.9 7.1 M7.1 16.9 L5.3 18.7", "stroke", "theme,light,day,brightness"),
     "moon": ("M19 14.5 A7.5 7.5 0 0 1 9.5 5 A7.5 7.5 0 1 0 19 14.5 Z", "stroke", "theme,dark,night"),
-    "palette": ("M12 3 A9 9 0 1 0 16 20 C14.5 20 14 19 14 18 C14 17 14.8 16 16 16 H18 A3 3 0 0 0 21 13 A9 9 0 0 0 12 3 Z M8 10 A1 1 0 1 0 8 10.1 M12 7.5 A1 1 0 1 0 12 7.6 M16 10 A1 1 0 1 0 16 10.1 M7.5 14.5 A1 1 0 1 0 7.5 14.6", "stroke", "design,color,theme"),
+    "palette": ("M12 3 A9 9 0 1 0 16 20 C14.5 20 14 19 14 18 C14 17 14.8 16 16 16 H18 A3 3 0 0 0 21 13 A9 9 0 0 0 12 3 Z M8 9 A1 1 0 1 0 8 11 A1 1 0 1 0 8 9 Z M12 6.5 A1 1 0 1 0 12 8.5 A1 1 0 1 0 12 6.5 Z M16 9 A1 1 0 1 0 16 11 A1 1 0 1 0 16 9 Z M7.5 13.5 A1 1 0 1 0 7.5 15.5 A1 1 0 1 0 7.5 13.5 Z", "stroke", "design,color,theme"),
     "layers": ("M12 3 L21 8 L12 13 L3 8 Z M3 12.5 L12 17.5 L21 12.5 M3 16.5 L12 21.5 L21 16.5", "stroke", "design,stack"),
     "grid": ("M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z", "stroke", "ui,inventory,apps"),
     "list": ("M9 6 H20 M9 12 H20 M9 18 H20 M4.5 6 H5 M4.5 12 H5 M4.5 18 H5", "stroke", "ui,rows,items"),
     "bookmark": ("M6 4 H18 V21 L12 16.5 L6 21 Z", "stroke", "ui,save,favorite"),
-    "tag": ("M4 4 H11 L20 13 L13 20 L4 11 Z M8.5 8.5 A1 1 0 1 0 8.5 8.6", "stroke", "ui,label,price"),
+    "tag": ("M4 4 H11 L20 13 L13 20 L4 11 Z M8.5 7.5 A1 1 0 1 0 8.5 9.5 A1 1 0 1 0 8.5 7.5 Z", "stroke", "ui,label,price"),
     "pin": ("M9 4 H15 L14 10 L18 14 H6 L10 10 Z M12 14 V21", "stroke", "ui,anchor,sticky"),
     "link": ("M10 14 A4 4 0 0 1 10 8.5 L12.5 6 A4 4 0 0 1 18 11.5 L16.5 13 M14 10 A4 4 0 0 1 14 15.5 L11.5 18 A4 4 0 0 1 6 12.5 L7.5 11", "stroke", "ui,chain,url"),
     "camera": ("M3 8 H7 L9 5 H15 L17 8 H21 V19 H3 Z M12 10 A3.5 3.5 0 1 0 12 17 A3.5 3.5 0 1 0 12 10 Z", "stroke", "media,photo,screenshot"),
-    "image": ("M4 5 H20 V19 H4 Z M8.5 9.5 A1.5 1.5 0 1 0 8.5 9.6 M4 16 L9.5 11.5 L13.5 15 L16.5 12.5 L20 16", "stroke", "media,picture,gallery"),
+    "image": ("M4 5 H20 V19 H4 Z M8.5 8 A1.5 1.5 0 1 0 8.5 11 A1.5 1.5 0 1 0 8.5 8 Z M4 16 L9.5 11.5 L13.5 15 L16.5 12.5 L20 16", "stroke", "media,picture,gallery"),
     "mic": ("M9 5 A3 3 0 0 1 15 5 V12 A3 3 0 0 1 9 12 Z M6 11 A6 6 0 0 0 18 11 M12 17 V21 M9 21 H15", "stroke", "audio,voice,record"),
     "mic_off": ("M3 3 L21 21 M9 9 V12 A3 3 0 0 0 14.2 14 M15 11 V5 A3 3 0 0 0 9.4 3.5 M6 11 A6 6 0 0 0 16.5 15 M12 17 V21 M9 21 H15", "stroke", "audio,mute,voice"),
 
@@ -98,8 +98,8 @@ _RAW_ICONS: dict[str, tuple[str, str, str]] = {
     "play": ("M6 4.5 L19.5 12 L6 19.5 Z", "fill", "media,start,video,game"),
     "pause": ("M6 5 H10 V19 H6 Z M14 5 H18 V19 H14 Z", "fill", "media,hold,wait"),
     "stop": ("M6 6 H18 V18 H6 Z", "fill", "media,end"),
-    "skip_next": ("M5 5 L15 12 L5 19 Z M18 5 V19", "fill", "media,forward"),
-    "skip_prev": ("M19 5 L9 12 L19 19 Z M6 5 V19", "fill", "media,back"),
+    "skip_next": ("M5 5 L15 12 L5 19 Z M17.5 5 H19.5 V19 H17.5 Z", "fill", "media,forward"),
+    "skip_prev": ("M19 5 L9 12 L19 19 Z M4.5 5 H6.5 V19 H4.5 Z", "fill", "media,back"),
     "volume": ("M4 9 H8 L13 5 V19 L8 15 H4 Z M16.5 9 A4.5 4.5 0 0 1 16.5 15 M19 6.5 A8 8 0 0 1 19 17.5", "stroke", "audio,sound,speaker"),
     "volume_mute": ("M4 9 H8 L13 5 V19 L8 15 H4 Z M16.5 9.5 L21 14.5 M21 9.5 L16.5 14.5", "stroke", "audio,silent,sfx"),
     "music": ("M9 18 V6 L20 4 V16 M9 18 A2.5 2.5 0 1 1 6.5 15.5 A2.5 2.5 0 0 1 9 18 Z M20 16 A2.5 2.5 0 1 1 17.5 13.5 A2.5 2.5 0 0 1 20 16 Z", "stroke", "audio,song,bgm"),
@@ -118,7 +118,7 @@ _RAW_ICONS: dict[str, tuple[str, str, str]] = {
     "axe": ("M5 19 L17 7 M13 4 C17 4 20 7 20 11 C17.5 11.5 15 10.5 13.5 9 Z", "stroke", "game,rpg,weapon,combat"),
     "bow": ("M5 19 C5 10 10 5 19 5 M5 19 L19 5 M13 11 L20 4 M16 4 H20 V8", "stroke", "game,rpg,ranged,archery"),
     "wand": ("M4 20 L15 9 M15 5 V2.5 M15 12.5 V10 M11 8.5 H8.5 M21.5 8.5 H19 M18 5.5 L19.8 3.7", "stroke", "game,magic,spell,wizard"),
-    "skull": ("M12 3 C7.5 3 4.5 6.2 4.5 10.2 C4.5 12.8 5.8 14.8 7.5 16 V19.5 H16.5 V16 C18.2 14.8 19.5 12.8 19.5 10.2 C19.5 6.2 16.5 3 12 3 Z M9 11 A1.4 1.4 0 1 0 9 11.1 M15 11 A1.4 1.4 0 1 0 15 11.1 M10 19.5 V17 M14 19.5 V17", "stroke", "game,death,boss,danger,enemy"),
+    "skull": ("M12 3 C7.5 3 4.5 6.2 4.5 10.2 C4.5 12.8 5.8 14.8 7.5 16 V19.5 H16.5 V16 C18.2 14.8 19.5 12.8 19.5 10.2 C19.5 6.2 16.5 3 12 3 Z M9 9.6 A1.4 1.4 0 1 0 9 12.4 A1.4 1.4 0 1 0 9 9.6 Z M15 9.6 A1.4 1.4 0 1 0 15 12.4 A1.4 1.4 0 1 0 15 9.6 Z M10 19.5 V17 M14 19.5 V17", "stroke", "game,death,boss,danger,enemy"),
     "crown": ("M3 18 L5 7 L9.5 12 L12 5 L14.5 12 L19 7 L21 18 Z M4 20 H20", "stroke", "game,king,vip,rank,royal"),
     "gem": ("M6 4 H18 L22 9 L12 21 L2 9 Z M2 9 H22 M12 21 L8.5 9 L12 4 L15.5 9 Z", "stroke", "game,diamond,currency,premium"),
     "coin": ("M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 7 V17 M14.5 9.5 C14.5 8.4 13.4 8 12 8 C10.6 8 9.5 8.6 9.5 9.6 C9.5 11 14.5 11 14.5 13.2 C14.5 14.5 13.4 15.2 12 15.2 C10.6 15.2 9.5 14.6 9.5 13.6", "stroke", "game,gold,money,currency"),
@@ -149,12 +149,12 @@ _RAW_ICONS: dict[str, tuple[str, str, str]] = {
     "ammo": ("M7 20 V9 L9 4 L11 9 V20 Z M13 20 V9 L15 4 L17 9 V20 Z M6 16 H18", "stroke", "game,fps,bullet,weapon"),
     "gauge": ("M4 17 A8.5 8.5 0 1 1 20 17 M12 15 L16.5 9.5 M12 14 A1.5 1.5 0 1 0 12 17 A1.5 1.5 0 1 0 12 14 Z", "stroke", "racing,speed,tachometer,telemetry"),
     "fuel": ("M5 4 H14 V20 H5 Z M7 7 H12 V11 H7 Z M14 8 H17 L19 10 V17 A1.5 1.5 0 0 1 16 17 V12 H14", "stroke", "racing,gas,tank,car"),
-    "rocket": ("M12 3 C16 5 18 9 18 14 L14 18 L6 10 C6 9 8 5 12 3 Z M9 13 L5 17 M12 9 A1.5 1.5 0 1 0 12 9.1 M4 20 L7 19 L5 17 Z", "stroke", "scifi,launch,boost,space"),
+    "rocket": ("M12 3 C16 5 18 9 18 14 L14 18 L6 10 C6 9 8 5 12 3 Z M9 13 L5 17 M12 7.5 A1.5 1.5 0 1 0 12 10.5 A1.5 1.5 0 1 0 12 7.5 Z M4 20 L7 19 L5 17 Z", "stroke", "scifi,launch,boost,space"),
     "cpu": ("M7 7 H17 V17 H7 Z M10 10 H14 V14 H10 Z M9 3 V7 M15 3 V7 M9 17 V21 M15 17 V21 M3 9 H7 M3 15 H7 M17 9 H21 M17 15 H21", "stroke", "scifi,tech,chip,hardware,gpu"),
     "sparkles": ("M12 3 L13.8 8.2 L19 10 L13.8 11.8 L12 17 L10.2 11.8 L5 10 L10.2 8.2 Z M18.5 15 L19.3 17.2 L21.5 18 L19.3 18.8 L18.5 21 L17.7 18.8 L15.5 18 L17.7 17.2 Z", "fill", "ai,magic,special,new,shine"),
 
     # --- Shop, Commerce & Communication ---
-    "cart": ("M3 4 H6 L8 15 H18 L20.5 7 H7 M9.5 19 A1.2 1.2 0 1 0 9.5 19.1 M17 19 A1.2 1.2 0 1 0 17 19.1", "stroke", "shop,store,buy,ecommerce"),
+    "cart": ("M3 4 H6 L8 15 H18 L20.5 7 H7 M9.5 17.8 A1.2 1.2 0 1 0 9.5 20.2 A1.2 1.2 0 1 0 9.5 17.8 Z M17 17.8 A1.2 1.2 0 1 0 17 20.2 A1.2 1.2 0 1 0 17 17.8 Z", "stroke", "shop,store,buy,ecommerce"),
     "bag": ("M5 8 H19 L20 20 H4 Z M9 8 V6 A3 3 0 0 1 15 6 V8", "stroke", "shop,store,inventory"),
     "credit_card": ("M3 6 H21 V18 H3 Z M3 10 H21 M7 14 H11", "stroke", "shop,pay,billing"),
     "wallet": ("M3 6 H19 V19 H3 Z M15 11 H21 V15 H15 Z M17.5 13 H17.6", "stroke", "shop,currency,money"),
@@ -195,12 +195,15 @@ def resolve_icon(name: str) -> tuple[str, str, str]:
 
 
 def transform_svg_path_24(d: str, x: float, y: float, size: float) -> str:
-    """Scale and translate an absolute 24x24 SVG path string into canvas coordinates."""
+    """Scale and translate an absolute or relative 24x24 SVG path string into canvas coordinates."""
     s = float(size) / 24.0
+    if s <= 0:
+        raise ValueError("icon size must be positive")
     tokens = _TOKEN_RE.findall(d)
     out: list[str] = []
     i = 0
     cmd = ""
+    first_move = True
 
     def fmt(v: float) -> str:
         r = round(v, 3)
@@ -210,20 +213,37 @@ def transform_svg_path_24(d: str, x: float, y: float, size: float) -> str:
         tok = tokens[i]
         if tok.isalpha():
             cmd = tok
-            out.append(cmd)
+            if cmd == "m" and first_move:
+                out.append("M")
+            else:
+                out.append(cmd)
             i += 1
             continue
-        if cmd in ("M", "L", "T"):
+        if cmd in ("M", "L", "T") or (cmd == "m" and first_move):
             px, py = float(tokens[i]), float(tokens[i + 1])
             out.extend([fmt(x + px * s), fmt(y + py * s)])
+            if cmd in ("M", "m"):
+                first_move = False
+                if cmd == "m":
+                    cmd = "l"
+            i += 2
+        elif cmd in ("m", "l", "t"):
+            dx, dy = float(tokens[i]), float(tokens[i + 1])
+            out.extend([fmt(dx * s), fmt(dy * s)])
             i += 2
         elif cmd == "H":
             px = float(tokens[i])
             out.append(fmt(x + px * s))
             i += 1
+        elif cmd == "h":
+            out.append(fmt(float(tokens[i]) * s))
+            i += 1
         elif cmd == "V":
             py = float(tokens[i])
             out.append(fmt(y + py * s))
+            i += 1
+        elif cmd == "v":
+            out.append(fmt(float(tokens[i]) * s))
             i += 1
         elif cmd == "C":
             vals = [float(tokens[i + j]) for j in range(6)]
@@ -233,12 +253,20 @@ def transform_svg_path_24(d: str, x: float, y: float, size: float) -> str:
                 fmt(x + vals[4] * s), fmt(y + vals[5] * s),
             ])
             i += 6
+        elif cmd == "c":
+            vals = [float(tokens[i + j]) for j in range(6)]
+            out.extend([fmt(v * s) for v in vals])
+            i += 6
         elif cmd in ("S", "Q"):
             vals = [float(tokens[i + j]) for j in range(4)]
             out.extend([
                 fmt(x + vals[0] * s), fmt(y + vals[1] * s),
                 fmt(x + vals[2] * s), fmt(y + vals[3] * s),
             ])
+            i += 4
+        elif cmd in ("s", "q"):
+            vals = [float(tokens[i + j]) for j in range(4)]
+            out.extend([fmt(v * s) for v in vals])
             i += 4
         elif cmd == "A":
             rx, ry = float(tokens[i]), float(tokens[i + 1])
@@ -247,6 +275,15 @@ def transform_svg_path_24(d: str, x: float, y: float, size: float) -> str:
             out.extend([
                 fmt(rx * s), fmt(ry * s), rot, laf, sf,
                 fmt(x + ex * s), fmt(y + ey * s),
+            ])
+            i += 7
+        elif cmd == "a":
+            rx, ry = float(tokens[i]), float(tokens[i + 1])
+            rot, laf, sf = tokens[i + 2], tokens[i + 3], tokens[i + 4]
+            dx, dy = float(tokens[i + 5]), float(tokens[i + 6])
+            out.extend([
+                fmt(rx * s), fmt(ry * s), rot, laf, sf,
+                fmt(dx * s), fmt(dy * s),
             ])
             i += 7
         else:

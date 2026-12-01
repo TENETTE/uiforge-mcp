@@ -246,10 +246,19 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def _norm_key(value: Any) -> str:
+    return str(value).strip().replace("\u0130", "i").replace("I\u0307", "i").lower()
+
+
+def _num_val(spec: dict[str, Any], key: str, default: float) -> float:
+    val = spec.get(key)
+    return default if val is None else float(val)
+
+
 def normalize_quality(value: str | None) -> str | None:
-    if value is None or value == "":
+    if value is None or str(value).strip() == "":
         return None
-    v = str(value).strip().lower()
+    v = _norm_key(value)
     aliases = {
         "basit": "simple", "low": "simple", "draft": "simple", "fast": "simple",
         "orta": "standard", "medium": "standard", "balanced": "standard",
@@ -263,9 +272,9 @@ def normalize_quality(value: str | None) -> str | None:
 
 
 def normalize_style_preset(value: str | None) -> str | None:
-    if value is None or value == "":
+    if value is None or str(value).strip() == "":
         return None
-    v = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    v = _norm_key(value).replace("-", "_").replace(" ", "_")
     aliases = {
         "cocuk": "kids", "çocuk": "kids", "children": "kids", "playful": "kids",
         "cizgi_film": "cartoon", "çizgi_film": "cartoon", "toon": "cartoon", "arcade": "cartoon",
@@ -285,8 +294,10 @@ def normalize_style_preset(value: str | None) -> str | None:
 
 def resolve_profile(theme: dict | None, canvas: dict | None = None) -> dict[str, Any]:
     """Return effective quality tier settings + active style preset merged from theme and canvas."""
-    t_prof = (theme or {}).get("profile") or {}
-    c_prof = (canvas or {}).get("profile") or {}
+    raw_t = (theme or {}).get("profile") if isinstance(theme, dict) else None
+    raw_c = (canvas or {}).get("profile") if isinstance(canvas, dict) else None
+    t_prof = raw_t if isinstance(raw_t, dict) else {}
+    c_prof = raw_c if isinstance(raw_c, dict) else {}
     style_name = c_prof.get("style_preset") or t_prof.get("style_preset")
     q_name = c_prof.get("quality") or t_prof.get("quality")
     if not q_name and style_name and style_name in STYLE_PRESETS:
@@ -307,23 +318,23 @@ def apply_quality_to_pbr(spec: dict[str, Any], profile: dict[str, Any]) -> dict[
     out = dict(spec)
     mode = profile.get("pbr_mode", "full")
     if mode == "flat":
-        out["metallic"] = min(0.15, float(out.get("metallic", 0.0)) * 0.2)
-        out["roughness"] = max(0.55, float(out.get("roughness", 0.5)))
-        out["bevel_depth"] = float(out.get("bevel_depth", 1.0)) * 0.45
-        out["bump_strength"] = float(out.get("bump_strength", 0.4)) * 0.2
+        out["metallic"] = min(0.15, _num_val(out, "metallic", 0.0) * 0.2)
+        out["roughness"] = max(0.55, _num_val(out, "roughness", 0.5))
+        out["bevel_depth"] = _num_val(out, "bevel_depth", 1.0) * 0.45
+        out["bump_strength"] = _num_val(out, "bump_strength", 0.4) * 0.2
         out["wear"] = 0.0
-        out["clearcoat"] = min(0.15, float(out.get("clearcoat", 0.0)))
-        out["env"] = min(0.35, float(out.get("env", 0.8)))
-        out["ao_strength"] = min(0.25, float(out.get("ao_strength", 0.45)))
+        out["clearcoat"] = min(0.15, _num_val(out, "clearcoat", 0.0))
+        out["env"] = min(0.35, _num_val(out, "env", 0.8))
+        out["ao_strength"] = min(0.25, _num_val(out, "ao_strength", 0.45))
     elif mode == "balanced":
-        out["bevel_depth"] = float(out.get("bevel_depth", 1.0)) * 0.82
-        out["bump_strength"] = float(out.get("bump_strength", 0.4)) * 0.65
-        out["wear"] = float(out.get("wear", 0.0)) * 0.45
+        out["bevel_depth"] = _num_val(out, "bevel_depth", 1.0) * 0.82
+        out["bump_strength"] = _num_val(out, "bump_strength", 0.4) * 0.65
+        out["wear"] = _num_val(out, "wear", 0.0) * 0.45
     elif mode == "ultra":
-        out["bevel_depth"] = float(out.get("bevel_depth", 1.0)) * 1.15
-        out["bump_strength"] = float(out.get("bump_strength", 0.4)) * 1.25
-        out["wear"] = min(1.0, float(out.get("wear", 0.0)) * 1.25)
-        out["ao_strength"] = min(1.0, float(out.get("ao_strength", 0.5)) * 1.18)
+        out["bevel_depth"] = _num_val(out, "bevel_depth", 1.0) * 1.15
+        out["bump_strength"] = _num_val(out, "bump_strength", 0.4) * 1.25
+        out["wear"] = min(1.0, _num_val(out, "wear", 0.0) * 1.25)
+        out["ao_strength"] = min(1.0, _num_val(out, "ao_strength", 0.5) * 1.18)
     if profile.get("studio") and "studio" not in spec and not spec.get("env_map"):
         out["studio"] = profile["studio"]
     return out
