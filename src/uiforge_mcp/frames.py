@@ -457,8 +457,16 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
         inner = _clamp_inner(x, y, w, h, x + 24, y + (46 if title else 24),
                              w - 48, h - (70 if title else 48))
         if title:
-            add("text", "title", text=title, x=x + w * 0.5, y=y + min(30.0, h * 0.5), anchor="center",
-                size=17, weight=700, font="Cinzel", letter_spacing=1.5, color="#f1f5f9",
+            tp_w = min(max(44.0, w - 56.0), max(110.0, len(title) * 12.0 + 34.0))
+            tp_h = min(28.0, max(18.0, h * 0.42))
+            tp_y = y + min(16.0, max(6.0, (h - tp_h) * 0.5))
+            add("rect", "title_plate", x=round(x + w * 0.5 - tp_w * 0.5), y=round(tp_y),
+                width=round(tp_w), height=round(tp_h), radius=5, _decor=True,
+                style={"fill": "#090b10@0.86",
+                       "stroke": {"color": "#94a3b8@0.45", "width": 1.0, "align": "inside"}})
+            add("text", "title", text=title, x=round(x + w * 0.5), y=round(tp_y + tp_h * 0.5), anchor="center",
+                size=16, weight=700, font="Cinzel", letter_spacing=1.5, color="#f8fafc",
+                fit_width=max(24.0, tp_w - 16.0),
                 style={"shadow": {"color": "#000000@0.9", "blur": 4, "dy": 2}})
 
     elif p == "luxury_minimal":

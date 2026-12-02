@@ -835,6 +835,10 @@ def parse_anchor(anchor: str | None) -> tuple[str, str]:
                 f"Bad anchor '{anchor}'. Examples: 'top-left', 'center', 'middle-left', 'bottom-right', 'baseline-center'.")
     if tokens in (["center"], ["middle"]):
         return "center", "middle"
+    if tokens in (["top"], ["bottom"], ["baseline"]):
+        return "center", tokens[0]
+    if tokens in (["left"], ["right"]):
+        return tokens[0], "middle"
     if centers and h is None:
         h = "center"
         centers -= 1
@@ -2682,7 +2686,7 @@ class Renderer:
             if bg is not None:
                 albedo = Image.alpha_composite(albedo, bg)
 
-        def _paste_over(dst: Image.Image, src: Image.Image, px0: int, py0: int) -> None:
+        def _paste_over_buf(dst: Image.Image, src: Image.Image, px0: int, py0: int) -> None:
             sx0, sy0 = max(0, -px0), max(0, -py0)
             dx0, dy0 = max(0, px0), max(0, py0)
             cw = min(src.width - sx0, W - dx0)
@@ -2692,9 +2696,42 @@ class Renderer:
             crop = src.crop((sx0, sy0, sx0 + cw, sy0 + ch))
             dst.alpha_composite(crop, (dx0, dy0))
 
+        def _warp_layer_maps(layer_maps: dict[str, Image.Image], persp: dict) -> dict[str, Image.Image]:
+            # Match _apply_layer_style crop box so every PBR map aligns pixel-for-pixel with beauty!
+            lb = layer_maps["albedo"].getchannel("A").getbbox()
+            if lb is None:
+                return layer_maps
+            pad_p = max(16, int(round(max(lb[2] - lb[0], lb[3] - lb[1]) * 0.18)))
+            x0 = max(0, lb[0] - pad_p)
+            y0 = max(0, lb[1] - pad_p)
+            x1 = min(W, lb[2] + pad_p)
+            y1 = min(H, lb[3] + pad_p)
+            out_m: dict[str, Image.Image] = {}
+            for k_m, img_m in layer_maps.items():
+                warped = fxlib.perspective_warp(img_m.crop((x0, y0, x1, y1)), persp)
+                full_w = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                full_w.paste(warped, (x0, y0))
+                out_m[k_m] = full_w
+            return out_m
+
         for layer_cfg, els in self.stack():
             if layer_cfg and not layer_cfg.get("visible", True):
                 continue
+            l_props = self.layer_props(layer_cfg) if layer_cfg else {"style": {}}
+            l_persp = (l_props.get("style") or {}).get("perspective")
+            if l_persp:
+                t_albedo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                t_normal = Image.new("RGBA", (W, H), (128, 128, 255, 0))
+                t_rough = Image.new("RGBA", (W, H), (128, 128, 128, 0))
+                t_metal = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                t_ao = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+                t_height = Image.new("RGBA", (W, H), (128, 128, 128, 0))
+                t_orm = Image.new("RGBA", (W, H), (255, 128, 0, 0))
+                t_emiss = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            else:
+                t_albedo, t_normal, t_rough, t_metal, t_ao, t_height, t_orm, t_emiss = (
+                    albedo, normal, roughness, metallic, ao, height, orm, emissive
+                )
             for el in els:
                 if not el.get("visible", True):
                     continue
@@ -2742,35 +2779,48 @@ class Renderer:
                             maps = pbr_mod.bake_pbr_maps(sub_fill, sub_mask, self._pbr_spec(pbr_spec), self.k,
                                                          bump=bump_sub, sdf=sdf_sub, normal_format=normal_format)
                             ox, oy = px0 + sb[0], py0 + sb[1]
-                            _paste_over(albedo, maps["albedo"], ox, oy)
-                            _paste_over(normal, maps["normal"], ox, oy)
-                            _paste_over(roughness, maps["roughness"], ox, oy)
-                            _paste_over(metallic, maps["metallic"], ox, oy)
-                            _paste_over(ao, maps["ao"], ox, oy)
-                            _paste_over(height, maps["height"], ox, oy)
-                            _paste_over(orm, maps["orm"], ox, oy)
-                            _paste_over(emissive, maps["emissive"], ox, oy)
+                            _paste_over_buf(t_albedo, maps["albedo"], ox, oy)
+                            _paste_over_buf(t_normal, maps["normal"], ox, oy)
+                            _paste_over_buf(t_rough, maps["roughness"], ox, oy)
+                            _paste_over_buf(t_metal, maps["metallic"], ox, oy)
+                            _paste_over_buf(t_ao, maps["ao"], ox, oy)
+                            _paste_over_buf(t_height, maps["height"], ox, oy)
+                            _paste_over_buf(t_orm, maps["orm"], ox, oy)
+                            _paste_over_buf(t_emiss, maps["emissive"], ox, oy)
                             continue
                 res = self.render_element(el)
                 if res is None:
                     continue
                 img_el, px0, py0, _ = res
-                _paste_over(albedo, img_el, px0, py0)
+                _paste_over_buf(t_albedo, img_el, px0, py0)
                 a_ch = img_el.getchannel("A")
                 sz_el = img_el.size
-                _paste_over(normal, Image.merge("RGBA", (Image.new("L", sz_el, 128), Image.new("L", sz_el, 128),
-                                                         Image.new("L", sz_el, 255), a_ch)), px0, py0)
+                _paste_over_buf(t_normal, Image.merge("RGBA", (Image.new("L", sz_el, 128), Image.new("L", sz_el, 128),
+                                                               Image.new("L", sz_el, 255), a_ch)), px0, py0)
                 # Stamp dielectric matte PBR channels so non-PBR elements on top of metallic surfaces don't inherit metalness
-                _paste_over(roughness, Image.merge("RGBA", (Image.new("L", sz_el, 217),) * 3 + (a_ch,)), px0, py0)
-                _paste_over(metallic, Image.merge("RGBA", (Image.new("L", sz_el, 0),) * 3 + (a_ch,)), px0, py0)
-                _paste_over(ao, Image.merge("RGBA", (Image.new("L", sz_el, 255),) * 3 + (a_ch,)), px0, py0)
-                _paste_over(height, Image.merge("RGBA", (Image.new("L", sz_el, 128),) * 3 + (a_ch,)), px0, py0)
-                _paste_over(orm, Image.merge("RGBA", (Image.new("L", sz_el, 255), Image.new("L", sz_el, 217),
-                                                      Image.new("L", sz_el, 0), a_ch)), px0, py0)
+                _paste_over_buf(t_rough, Image.merge("RGBA", (Image.new("L", sz_el, 217),) * 3 + (a_ch,)), px0, py0)
+                _paste_over_buf(t_metal, Image.merge("RGBA", (Image.new("L", sz_el, 0),) * 3 + (a_ch,)), px0, py0)
+                _paste_over_buf(t_ao, Image.merge("RGBA", (Image.new("L", sz_el, 255),) * 3 + (a_ch,)), px0, py0)
+                _paste_over_buf(t_height, Image.merge("RGBA", (Image.new("L", sz_el, 128),) * 3 + (a_ch,)), px0, py0)
+                _paste_over_buf(t_orm, Image.merge("RGBA", (Image.new("L", sz_el, 255), Image.new("L", sz_el, 217),
+                                                            Image.new("L", sz_el, 0), a_ch)), px0, py0)
                 raw_mat = el["style"].get("material") if isinstance(el.get("style"), dict) else None
                 mat_name = (raw_mat.get("name") if isinstance(raw_mat, dict) else raw_mat)
                 if st.get("glow") or str(mat_name or "").lower() in ("neon", "hologram", "energy_shield"):
-                    _paste_over(emissive, img_el, px0, py0)
+                    _paste_over_buf(t_emiss, img_el, px0, py0)
+            if l_persp:
+                warped = _warp_layer_maps({
+                    "albedo": t_albedo, "normal": t_normal, "roughness": t_rough, "metallic": t_metal,
+                    "ao": t_ao, "height": t_height, "orm": t_orm, "emissive": t_emiss,
+                }, l_persp)
+                albedo.alpha_composite(warped["albedo"])
+                normal.alpha_composite(warped["normal"])
+                roughness.alpha_composite(warped["roughness"])
+                metallic.alpha_composite(warped["metallic"])
+                ao.alpha_composite(warped["ao"])
+                height.alpha_composite(warped["height"])
+                orm.alpha_composite(warped["orm"])
+                emissive.alpha_composite(warped["emissive"])
 
         return {"beauty": beauty, "albedo": albedo, "normal": normal.convert("RGB"),
                 "roughness": roughness.convert("L"), "metallic": metallic.convert("L"),

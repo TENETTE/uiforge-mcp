@@ -193,7 +193,7 @@ TOOLSETS: dict[str, set[str] | None] = {
 
 
 def _compact_doc(doc: str | None) -> str:
-    """Condense a multi-paragraph tool docstring to its first concise sentence(s) + guide hint."""
+    """Condense a multi-paragraph tool docstring to its first concise sentence(s)."""
     if not doc:
         return ""
     text = doc.strip()
@@ -205,7 +205,36 @@ def _compact_doc(doc: str | None) -> str:
             first_para = first_para[:cut + 1]
         else:
             first_para = first_para[:177].rstrip() + "..."
-    return f"{first_para} (Details: guide())"
+    return first_para
+
+
+def _shrink_schema(obj: Any, *, preserve_keys: bool = False) -> Any:
+    """Strip redundant Pydantic JSON Schema metadata (auto titles, default:null, additionalProperties:true)
+    while preserving every parameter name (including parameters named 'title' or 'default'), type, and constraint."""
+    if isinstance(obj, list):
+        return [_shrink_schema(x) for x in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out: dict[str, Any] = {}
+    for k, v in obj.items():
+        if preserve_keys:
+            out[k] = _shrink_schema(v, preserve_keys=False)
+            continue
+        if k == "title":
+            continue
+        if k == "additionalProperties" and v is True:
+            continue
+        if k == "default" and v is None:
+            continue
+        out[k] = _shrink_schema(v, preserve_keys=(k in ("properties", "$defs", "definitions")))
+    return out
+
+
+def _env_compact_default() -> bool:
+    raw = os.environ.get("UIFORGE_MCP_COMPACT_TOOLS")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
 def set_export_sandbox(enabled: bool | None) -> None:
@@ -262,7 +291,7 @@ def report_progress(progress: float, total: float | None = None, message: str | 
         pass
 
 
-def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = False) -> None:
+def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = True) -> None:
     tm = getattr(mcp, "_tool_manager", None)
     if tm is not None and hasattr(tm, "_tools") and name in tm._tools:
         if hasattr(tm, "remove_tool"):
@@ -286,18 +315,20 @@ def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = Fals
         kwargs.pop("meta", None)
         kwargs.pop("title", None)
         mcp.tool(**kwargs)(wrapper)
+    if compact and tm is not None and hasattr(tm, "_tools") and name in tm._tools:
+        reg = tm._tools[name]
+        params = getattr(reg, "parameters", None)
+        if isinstance(params, dict) and params:
+            reg.parameters = _shrink_schema(params)
 
 
 def configure_server(toolset: str | None = None, compact: bool | None = None) -> dict[str, Any]:
-    """Activate a toolset profile ('full'|'core'|'game'|'desktop'|'web') and optional schema compaction."""
+    """Activate a toolset profile ('full'|'core'|'game'|'desktop'|'web'). Compact low-token schemas are active by default."""
     global _ACTIVE_TOOLSET, _ACTIVE_COMPACT
     ts = str(toolset if toolset is not None else os.environ.get("UIFORGE_MCP_TOOLSET", "full")).strip().lower()
     if ts not in TOOLSETS:
         raise ValueError(f"toolset must be one of {', '.join(TOOLSETS)}")
-    comp = (
-        bool(compact) if compact is not None
-        else os.environ.get("UIFORGE_MCP_COMPACT_TOOLS", "0").strip().lower() in ("1", "true", "yes", "on")
-    )
+    comp = bool(compact) if compact is not None else _env_compact_default()
     allowed = TOOLSETS[ts]
     tm = getattr(mcp, "_tool_manager", None)
     if tm is not None and hasattr(tm, "_tools"):
@@ -330,8 +361,7 @@ def tool_stats(toolset: str | None = None, compact: bool | None = None) -> dict[
     )
     eff_compact = (
         bool(compact) if compact is not None
-        else (_ACTIVE_COMPACT if _ACTIVE_COMPACT is not None
-              else os.environ.get("UIFORGE_MCP_COMPACT_TOOLS", "0").strip().lower() in ("1", "true", "yes", "on"))
+        else (_ACTIVE_COMPACT if _ACTIVE_COMPACT is not None else _env_compact_default())
     )
     return {
         "toolset": eff_ts,
@@ -422,7 +452,7 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
             "doc": func.__doc__,
         }
         _ALL_TOOLS[name] = entry
-        _register_tool_on_mcp(name, entry, compact=False)
+        _register_tool_on_mcp(name, entry, compact=_env_compact_default())
         return func
 
     if fn is not None:
@@ -1569,13 +1599,14 @@ def delete_elements(canvas: str, ids: list[str] | None = None, group: str | None
 
 @tool
 def boolean_elements(canvas: str, ids: list[str], op: str = "union", id: str | None = None,
-                     style: str | dict | None = None, keep_originals: bool = False):
+                     style: str | dict | None = None, keep_originals: bool = False,
+                     layer: str | None = None):
     """Combine filled shapes into one exact vector shape (Figma / Penpot boolean groups).
 
     op: "union" (merge), "subtract" (cut every later shape out of the first), "intersect" (keep only the
     overlap) or "exclude" (keep what is covered an odd number of times). ids: rects, ellipses, polygons,
     paths or other booleans, first = the base shape. The result takes the first shape's style, layer and
-    group unless `style` is given; its stroke, shadow and light follow the combined outline (unlike
+    group unless `style` or `layer` is given; its stroke, shadow and light follow the combined outline (unlike
     blend "erase", which only hides pixels). The children are kept inside the element, so the result stays
     editable: update_element(id, {"op": "intersect"}) switches the operation. keep_originals leaves the
     source shapes on the canvas too. Lines, arcs, ticks, text and images cannot be combined.
@@ -1583,11 +1614,11 @@ def boolean_elements(canvas: str, ids: list[str], op: str = "union", id: str | N
     st = store()
     c = st.get(canvas)
     with _atomic_canvas_op(st, c):
-        el, warnings = _boolean(c, ids, op, id, style, keep_originals)
+        el, warnings = _boolean(c, ids, op, id, style, keep_originals, layer=layer)
     return _summary(st, c, el, warnings)
 
 
-def _boolean(c: dict, ids, op: str, new_id: str | None, style, keep_originals: bool):
+def _boolean(c: dict, ids, op: str, new_id: str | None, style, keep_originals: bool, layer: str | None = None):
     """Replace shapes by one boolean element (no undo checkpoint: the caller owns it)."""
     from .render import BOOLEAN_OPS
     import copy
@@ -1603,8 +1634,9 @@ def _boolean(c: dict, ids, op: str, new_id: str | None, style, keep_originals: b
         raise ValueError("ids contains the same shape twice")
     first = children[0]
     positions = [c["elements"].index(ch) for ch in children]
+    eff_layer = layer if layer is not None else first.get("layer")
     props = {"op": op, "children": [copy.deepcopy(ch) for ch in children], "id": new_id,
-             "group": first.get("group"), "layer": first.get("layer"),
+             "group": first.get("group"), "layer": eff_layer,
              "style": _maybe_json(style) if style is not None else first.get("style")}
     if not keep_originals:
         c["elements"] = [e for e in c["elements"] if e not in children]
@@ -1784,7 +1816,7 @@ def add_slider(canvas: str, x: float, y: float, width: float = 220, height: floa
                min: float = 0.0, max: float = 100.0, value: float = 50.0, step: float = 1.0,
                label: str | None = None, show_value: bool = True, bind: str | None = None,
                track_color: str = "#1e293b", fill_color: str = "#38bdf8", thumb_color: str = "#f8fafc",
-               text_color: str = "#cbd5e1", track_height: float = 8.0, font: str = "Inter",
+               text_color: str = "#cbd5e1", label_color: str | None = None, track_height: float = 8.0, font: str = "Inter",
                size: float = 13, style: str | dict | None = None, id: str | None = None,
                group: str | None = None, clip: str | None = None, layer: str | None = None,
                rotation: float = 0, origin: list[float] | None = None):
@@ -1806,7 +1838,7 @@ def add_slider(canvas: str, x: float, y: float, width: float = 220, height: floa
         min=lo, max=hi, value=float(value), step=step_val,
         label=label, show_value=bool(show_value), bind=bind,
         track_color=track_color, fill_color=fill_color, thumb_color=thumb_color,
-        text_color=text_color, track_height=float(track_height), font=font, size=float(size),
+        text_color=text_color, label_color=label_color, track_height=float(track_height), font=font, size=float(size),
         style=_merge_style(style), id=id, group=group, clip=clip, layer=layer,
         rotation=rotation or None, origin=origin,
     ))
@@ -1816,7 +1848,8 @@ def add_slider(canvas: str, x: float, y: float, width: float = 220, height: floa
 def add_toggle(canvas: str, x: float, y: float, width: float = 52, height: float = 28,
                checked: bool = False, variant: str = "switch", label: str | None = None,
                bind: str | None = None, on_color: str = "#22c55e", off_color: str = "#334155",
-               thumb_color: str = "#ffffff", text_color: str = "#f8fafc", font: str = "Inter",
+               thumb_color: str = "#ffffff", text_color: str = "#f8fafc", label_color: str | None = None,
+               font: str = "Inter",
                size: float = 14, style: str | dict | None = None, id: str | None = None,
                group: str | None = None, clip: str | None = None, layer: str | None = None,
                rotation: float = 0, origin: list[float] | None = None):
@@ -1834,7 +1867,7 @@ def add_toggle(canvas: str, x: float, y: float, width: float = 52, height: float
         x=float(x), y=float(y), width=float(width), height=float(height),
         checked=bool(checked), variant=v, label=label, bind=bind,
         on_color=on_color, off_color=off_color, thumb_color=thumb_color,
-        text_color=text_color, font=font, size=float(size),
+        text_color=text_color, label_color=label_color, font=font, size=float(size),
         style=_merge_style(style), id=id, group=group, clip=clip, layer=layer,
         rotation=rotation or None, origin=origin,
     ))
@@ -1846,6 +1879,7 @@ def add_dropdown(canvas: str, x: float, y: float, width: float = 220, height: fl
                  placeholder: str = "Select...", label: str | None = None, bind: str | None = None,
                  radius: float = 8, corner: str = "round", padding: float = 12,
                  font: str = "Inter", size: float = 14, text_color: str = "#f8fafc",
+                 label_color: str | None = None,
                  placeholder_color: str = "#94a3b8", style: str | dict | None = None,
                  fill: str | dict | None = None, stroke: str | dict | None = None,
                  id: str | None = None, group: str | None = None, clip: str | None = None,
@@ -1860,7 +1894,7 @@ def add_dropdown(canvas: str, x: float, y: float, width: float = 220, height: fl
         x=float(x), y=float(y), width=float(width), height=float(height),
         options=opts, selected=selected, placeholder=str(placeholder), label=label, bind=bind,
         radius=radius, corner=corner, padding=float(padding), font=font, size=float(size),
-        text_color=text_color, placeholder_color=placeholder_color,
+        text_color=text_color, label_color=label_color, placeholder_color=placeholder_color,
         style=_merge_style(style, fill, stroke), id=id, group=group, clip=clip, layer=layer,
         rotation=rotation or None, origin=origin,
     ))
@@ -1871,6 +1905,7 @@ def add_input(canvas: str, x: float, y: float, width: float = 240, height: float
               placeholder: str = "", value: str = "", input_type: str = "text", label: str | None = None,
               bind: str | None = None, radius: float = 8, corner: str = "round", font: str = "Inter",
               size: float = 15, weight: int | str = 400, text_color: str = "#f8fafc",
+              label_color: str | None = None,
               placeholder_color: str = "#94a3b8", padding: float = 12, max_length: int | None = None,
               readonly: bool = False, focused: bool = False, style: str | dict | None = None,
               fill: str | dict | None = None, stroke: str | dict | None = None,
@@ -1896,7 +1931,7 @@ def add_input(canvas: str, x: float, y: float, width: float = 240, height: float
         x=float(x), y=float(y), width=float(width), height=float(height),
         placeholder=str(placeholder), value=str(value), input_type=itype, label=label,
         bind=bind, radius=radius, corner=corner, font=font, size=float(size), weight=weight,
-        text_color=text_color, placeholder_color=placeholder_color, padding=float(padding),
+        text_color=text_color, label_color=label_color, placeholder_color=placeholder_color, padding=float(padding),
         max_length=max_length, readonly=bool(readonly) or None, focused=bool(focused) or None,
         style=_merge_style(style, fill, stroke), id=id, group=group, clip=clip, layer=layer,
         rotation=rotation or None, origin=origin,
@@ -1912,7 +1947,7 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
                show_scrollbar: bool = True, scrollbar_color: str = "#94a3b8@0.58",
                scrollbar_track: str = "#0f172a@0.5", scrollbar_width: float = 6,
                item_fill: str = "#1e293b@0.75", item_color: str = "#e2e8f0",
-               subtitle_color: str = "#cbd5e1", font: str = "Inter", size: float = 13,
+               subtitle_color: str = "#cbd5e1", badge_color: str | None = None, font: str = "Inter", size: float = 13,
                style: str | dict | None = None, fill: str | dict | None = None,
                stroke: str | dict | None = None, id: str | None = None, group: str | None = None,
                clip: str | None = None, layer: str | None = None, rotation: float = 0,
@@ -1941,6 +1976,7 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
         scroll_offset=float(scroll_offset), show_scrollbar=bool(show_scrollbar),
         scrollbar_color=scrollbar_color, scrollbar_track=scrollbar_track,
         scrollbar_width=float(scrollbar_width), item_fill=item_fill, item_color=item_color,
+        badge_color=badge_color,
         subtitle_color=subtitle_color, font=font, size=float(size),
         style=_merge_style(style, fill, stroke), id=id, group=group, clip=clip, layer=layer,
         rotation=rotation or None, origin=origin,
@@ -2598,7 +2634,8 @@ def _add_stack_op(st: Store, c: dict, args: dict, frame_boxes: dict[str, list[fl
             ch["layer"] = layer
         if cop in ("add_input", "add_dropdown", "add_slider", "add_toggle", "add_scroll",
                    "add_button", "add_progress_bar", "add_slot", "add_stat_card"):
-            ch.setdefault("width", float(round(cw)))
+            if not (cop == "add_stat_card" and ch.get("compact")):
+                ch.setdefault("width", float(round(cw)))
             ch.setdefault("height", float(round(ch_h)))
         elif cop in ("add_grid", "add_stack", "add_split") and avail_w is not None and direction == "column":
             ch.setdefault("width", float(round(avail_w)))
@@ -2994,7 +3031,8 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
     if op == "boolean_elements":
         bool_op = op_args.get("operation") or op_args.get("op_type") or op_args.get("boolean_op") or "union"
         el, warnings = _boolean(c, op_args["ids"], bool_op,
-                                op_args.get("id"), op_args.get("style"), op_args.get("keep_originals", False))
+                                op_args.get("id"), op_args.get("style"), op_args.get("keep_originals", False),
+                                layer=op_args.get("layer"))
         return _summary(st, c, el, warnings)
     if op == "add_svg":
         return _svg_elements(c, op_args["svg"], op_args.get("x", 0), op_args.get("y", 0),
@@ -4308,24 +4346,65 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
                             f"~{_hex(bg)}). Try {sug} ({max(c_white, c_dark):.1f}:1) or add a dark outline / shadow.", [eid])
 
     from .widgets import widget_colors_summary
+    from .colors import parse_color as _pcol
     for el in c["elements"]:
-        if not el.get("visible", True) or el.get("layer") in hidden_layers or el["type"] not in ("input", "dropdown"):
+        if not el.get("visible", True) or el.get("layer") in hidden_layers or el["type"] not in ("input", "dropdown", "slider", "toggle"):
             continue
-        try:
-            wc = widget_colors_summary(el, colors)
-        except Exception:
-            continue
-        checked_widgets += 1
-        bg_rgb = _over(wc["bg"], under)
-        fg_rgb = _over(wc["text"], bg_rgb)
-        ratio = _contrast(fg_rgb, bg_rgb)
-        wcag_ratios.append(ratio)
-        if ratio < min_contrast:
-            c_white = _contrast((255.0, 255.0, 255.0), bg_rgb)
-            c_dark = _contrast((15.0, 23.0, 42.0), bg_rgb)
-            sug = "#ffffff" if c_white >= c_dark else "#0f172a"
-            add("contrast", f"{el['type']} widget text contrast {ratio:.2f}:1 is below {min_contrast:g}:1 "
-                            f"(text ~{_hex(wc['text'])} on ~{_hex(wc['bg'])}). Try text_color='{sug}'.", [el["id"]])
+        if el["type"] in ("input", "dropdown"):
+            try:
+                wc = widget_colors_summary(el, colors)
+                checked_widgets += 1
+                bg_rgb = _over(wc["bg"], under)
+                fg_rgb = _over(wc["text"], bg_rgb)
+                ratio = _contrast(fg_rgb, bg_rgb)
+                wcag_ratios.append(ratio)
+                if ratio < min_contrast:
+                    c_white = _contrast((255.0, 255.0, 255.0), bg_rgb)
+                    c_dark = _contrast((15.0, 23.0, 42.0), bg_rgb)
+                    sug = "#ffffff" if c_white >= c_dark else "#0f172a"
+                    add("contrast", f"{el['type']} widget text contrast {ratio:.2f}:1 is below {min_contrast:g}:1 "
+                                    f"(text ~{_hex(wc['text'])} on ~{_hex(wc['bg'])}). Try text_color='{sug}'.", [el["id"]])
+            except Exception:
+                pass
+        # Also verify WCAG contrast of external widget labels drawn above input/dropdown/slider or right of toggle!
+        if el.get("label"):
+            try:
+                if with_all is None:
+                    with_all = np.asarray(st.renderer(c_eval, cs, language=language).render(), dtype=np.float64)
+                en = r._nums(el)
+                wx, wy = float(en.get("x", 0)), float(en.get("y", 0))
+                ww = float(en.get("width", 52 if el["type"] == "toggle" else 220))
+                wh = float(en.get("height", 28 if el["type"] in ("slider", "toggle") else 40))
+                if el["type"] == "toggle":
+                    lbl_box = (wx + ww + 8.0, wy, min(float(c["width"]), wx + ww + max(80.0, len(str(el["label"])) * 8.5 + 16.0)), wy + wh)
+                    lbl_col_str = str(el.get("label_color") or el.get("text_color") or "#f8fafc")
+                else:
+                    lbl_box = (wx, max(0.0, wy - 22.0), wx + ww, max(1.0, wy - 2.0))
+                    lbl_col_str = str(el.get("label_color") or el.get("text_color") or "#cbd5e1")
+                lbl_rgba = _pcol(lbl_col_str, colors)
+                H, W = with_all.shape[:2]
+                lx0, ly0 = max(0, int(lbl_box[0] * cs)), max(0, int(lbl_box[1] * cs))
+                lx1, ly1 = min(W, int(lbl_box[2] * cs) + 1), min(H, int(lbl_box[3] * cs) + 1)
+                if lx1 - lx0 >= 2 and ly1 - ly0 >= 2:
+                    hidden_w = dict(c_eval, elements=[e for e in c["elements"] if e is not el])
+                    only_w = nearby(el["id"]) if el["id"] in boxes else None
+                    bg_crop = np.asarray(
+                        st.renderer(hidden_w, cs, language=language).render(only=only_w),
+                        dtype=np.float64,
+                    )[ly0:ly1, lx0:lx1]
+                    bg_mean = [float(v) for v in bg_crop.reshape(-1, 4).mean(axis=0)]
+                    bg_rgb = _over(bg_mean, under)
+                    fg_rgb = _over(lbl_rgba, bg_rgb)
+                    ratio = _contrast(fg_rgb, bg_rgb)
+                    wcag_ratios.append(ratio)
+                    if ratio < min_contrast:
+                        c_white = _contrast((255.0, 255.0, 255.0), bg_rgb)
+                        c_dark = _contrast((15.0, 23.0, 42.0), bg_rgb)
+                        sug = "#ffffff" if c_white >= c_dark else "#0f172a"
+                        add("contrast", f"{el['type']} external label contrast {ratio:.2f}:1 is below {min_contrast:g}:1 "
+                                        f"(label ~{_hex(lbl_rgba)} on ~{_hex(bg_mean)}). Try label_color='{sug}'.", [el["id"]])
+            except Exception:
+                pass
 
     order = {e["id"]: i for i, e in enumerate(c["elements"])}
     from .render import PSEUDO_LANGS

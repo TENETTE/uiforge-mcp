@@ -85,7 +85,7 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 - **Uygulama içi SEP-1865 araçları (`visibility: ["app"]`):** `studio_app_state`, `studio_app_render`.
 - **MCP Kaynakları:** `uiforge://cheatsheet`, `uiforge://materials`, `uiforge://icons`, `uiforge://workspace`, `ui://uiforge/studio.html`, `uiforge://guide/{topic}`.
 - **MCP Prompt'ları:** `design_game_hud`, `design_rpg_panel`, `audit_and_polish`.
-- **Token Tasarrufu:** `--toolset full|core|game|desktop|web` ve `--compact` ile bağlam maliyeti %77'ye kadar düşürülebilir.
+- **Token Tasarrufu:** Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); `--toolset full|game|desktop|web|core` ile bağlam maliyeti %79'a kadar düşürülebilir.
 
 ---
 

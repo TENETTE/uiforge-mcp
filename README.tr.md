@@ -59,8 +59,8 @@ pip install "uiforge-mcp[nvidia]"   # CUDA 12 + WebGPU
 pip install "uiforge-mcp[wgpu]"     # AMD / Intel / Apple Metal
 pip install "uiforge-mcp[desktop]"  # pywebview yerel pencere
 
-# MCP tool listesi token kullanımını %77'ye kadar azalt
-uiforge-mcp mcp --toolset game --compact   # core | game | desktop | web | full
+# Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); odaklı toolset ile %79'a kadar azalt
+uiforge-mcp mcp --toolset game   # full (varsayılan) | game | desktop | web | core
 ```
 
 </details>

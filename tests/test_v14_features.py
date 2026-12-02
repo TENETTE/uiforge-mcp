@@ -27,7 +27,7 @@ def ws(tmp_path):
     s.set_export_sandbox(None)
     yield tmp_path
     s.set_export_sandbox(None)
-    s.configure_server("full", compact=False)
+    s.configure_server("full")
     s.set_store(None)
 
 
@@ -85,18 +85,29 @@ def test_export_sandbox_and_http_bearer_auth(ws, tmp_path):
 
 
 def test_modular_toolsets_and_compact_token_reduction(ws):
-    full = s.configure_server("full", compact=False)
-    core_c = s.configure_server("core", compact=True)
-    game_c = s.configure_server("game", compact=True)
-    desktop_c = s.configure_server("desktop", compact=True)
-    web_c = s.configure_server("web", compact=True)
+    # Compact shrunk schemas are now the direct main default (no --compact flag needed)
+    default_full = s.configure_server("full")
+    verbose_full = s.configure_server("full", compact=False)
+    core_c = s.configure_server("core")
+    game_c = s.configure_server("game")
+    desktop_c = s.configure_server("desktop")
+    web_c = s.configure_server("web")
 
-    assert full["registered_tools"] >= 95
-    assert core_c["registered_tools"] < full["registered_tools"] * 0.6
-    assert core_c["estimated_tokens"] < full["estimated_tokens"] * 0.4
-    assert game_c["estimated_tokens"] < full["estimated_tokens"] * 0.65
-    assert desktop_c["registered_tools"] < full["registered_tools"]
-    assert web_c["registered_tools"] < full["registered_tools"]
+    assert default_full["compact"] is True
+    assert default_full["registered_tools"] >= 95
+    assert default_full["estimated_tokens"] < verbose_full["estimated_tokens"] * 0.50
+    assert core_c["registered_tools"] < default_full["registered_tools"] * 0.6
+    assert core_c["estimated_tokens"] < verbose_full["estimated_tokens"] * 0.30
+    assert game_c["estimated_tokens"] < verbose_full["estimated_tokens"] * 0.45
+    assert desktop_c["registered_tools"] < default_full["registered_tools"]
+    assert web_c["registered_tools"] < default_full["registered_tools"]
+
+    # Ensure parameter names like "title" on add_frame are preserved while redundant schema metadata is stripped
+    s.configure_server("full")
+    frame_schema = s.mcp._tool_manager._tools["add_frame"].parameters
+    assert "title" in frame_schema["properties"]
+    assert "title" not in frame_schema["properties"]["canvas"]
+    assert "default" not in frame_schema["properties"]["title"]
 
     with pytest.raises(ValueError, match="toolset must be"):
         s.configure_server("unknown")

@@ -792,7 +792,7 @@ def gauge_operations(
 
     major_n = max(2, int(ticks))
     sub_n = max(1, int(minor_per_major))
-    lbl_list = [
+    raw_lbls = [
         f"{int(round(lo + (hi - lo) * i / major_n))}"
         if abs((lo + (hi - lo) * i / major_n) - round(lo + (hi - lo) * i / major_n)) < 1e-4
         else f"{lo + (hi - lo) * i / major_n:.1f}"
@@ -801,6 +801,16 @@ def gauge_operations(
     tick_r = round(r * 0.78, 1)
     maj_len = max(7.0, round(r * 0.095, 1))
     lbl_sz = max(12, round(r * 0.12))
+    lbl_r = round(max(r * 0.48, tick_r - maj_len - lbl_sz * 0.85), 1)
+    # On compact gauges, thin intermediate tick labels when arc chord spacing would cause collisions
+    arc_len_per_lbl = (math.radians(abs(span)) * lbl_r) / max(1, major_n)
+    max_lbl_chars = max((len(s) for s in raw_lbls), default=2)
+    min_spacing = max(24.0, max_lbl_chars * lbl_sz * 0.72 + 6.0)
+    if arc_len_per_lbl < min_spacing and major_n >= 4:
+        step_skip = max(2, int(math.ceil(min_spacing / max(1.0, arc_len_per_lbl))))
+        lbl_list = [raw_lbls[i] if (i == 0 or i == major_n or i % step_skip == 0) else "" for i in range(major_n + 1)]
+    else:
+        lbl_list = raw_lbls
     ticks_op = {
         "cx": icx, "cy": icy, "radius": tick_r,
         "start_angle": a0, "end_angle": a1,
@@ -809,7 +819,7 @@ def gauge_operations(
         "major_length": maj_len, "major_width": 2.0,
         "color": "#ffffff@0.35", "major_color": txt_c,
         "labels": lbl_list, "label_size": lbl_sz,
-        "label_radius": round(max(r * 0.48, tick_r - maj_len - lbl_sz * 0.85), 1),
+        "label_radius": lbl_r,
         "label_font": title_font, "label_weight": 700, "label_color": txt_c,
         "label_no_l10n": True,
         "id": f"{base}_ticks", "group": grp, "layer": layer,
@@ -1201,10 +1211,12 @@ def stat_card_operations(
 
     specs: list[dict[str, Any]] = []
     if compact:
-        # Auto-fit hug pill (e.g. "14,850 CR" or "ALT 42.8K")
+        # Auto-fit hug pill (e.g. "14,850 CR" or "ALT 42.8K") with optional inline muted subvalue
         txt = f"{label}  {value}".strip() if label else str(value)
+        sub_s = str(subvalue).strip() if subvalue else ""
         ih = max(24, round(float(height))) if height is not None else 36
-        est_w = round(len(txt) * 9.5 + (38 if icon else 26))
+        sub_w_est = (round(len(sub_s) * 7.8 + 14) if sub_s else 0)
+        est_w = round(len(txt) * 9.5 + (38 if icon else 26) + sub_w_est)
         iw = max(64, round(float(width))) if width is not None else max(88, est_w)
         specs.append({
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
@@ -1220,13 +1232,31 @@ def stat_card_operations(
             ico_el["type"] = "path"
             specs.append(ico_el)
             tx = ix + 34
-        specs.append({
-            "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
-            "text": txt, "x": tx if icon else round(ix + iw * 0.5), "y": round(iy + ih * 0.5),
-            "anchor": "middle-left" if icon else "center",
-            "size": 13, "weight": 700, "font": "JetBrains Mono",
-            "color": txt_c, "fit_width": max(16, iw - (tx - ix) - 10 if icon else iw - 18),
-        })
+        if sub_s:
+            sub_reserve = min(round(iw * 0.42), max(40, sub_w_est))
+            val_fit = max(16, iw - (tx - ix) - sub_reserve - 12)
+            specs.append({
+                "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
+                "text": txt, "x": tx, "y": round(iy + ih * 0.5),
+                "anchor": "middle-left",
+                "size": 13, "weight": 700, "font": "JetBrains Mono",
+                "color": txt_c, "fit_width": val_fit,
+            })
+            specs.append({
+                "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
+                "text": sub_s, "x": ix + iw - 12, "y": round(iy + ih * 0.5),
+                "anchor": "middle-right",
+                "size": 12, "weight": 500, "font": "JetBrains Mono",
+                "color": mut_c, "fit_width": max(16, sub_reserve - 6),
+            })
+        else:
+            specs.append({
+                "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
+                "text": txt, "x": tx if icon else round(ix + iw * 0.5), "y": round(iy + ih * 0.5),
+                "anchor": "middle-left" if icon else "center",
+                "size": 13, "weight": 700, "font": "JetBrains Mono",
+                "color": txt_c, "fit_width": max(16, iw - (tx - ix) - 10 if icon else iw - 18),
+            })
     else:
         iw = max(100, round(float(width))) if width is not None else 250
         ih = max(52, round(float(height))) if height is not None else (84 if subvalue else 74)
@@ -1344,7 +1374,15 @@ def estimate_stack_child(child: dict[str, Any], default_w: float | None = None) 
     elif op == "add_stat_card":
         compact = bool(child.get("compact"))
         has_sub = bool(child.get("subvalue"))
-        w = _num_or(child.get("width"), 140.0 if compact else (default_w or 250.0))
+        if compact and child.get("width") is None:
+            lbl_s = str(child.get("label", "METRIC") or "")
+            val_s = str(child.get("value", "100") or "")
+            sub_s = str(child.get("subvalue") or "").strip()
+            txt_s = f"{lbl_s}  {val_s}".strip() if lbl_s else val_s
+            sub_w = round(len(sub_s) * 7.8 + 14) if sub_s else 0
+            w = float(max(88, round(len(txt_s) * 9.5 + (38 if child.get("icon") else 26) + sub_w)))
+        else:
+            w = _num_or(child.get("width"), 140.0 if compact else (default_w or 250.0))
         h = _num_or(child.get("height"), 36.0 if compact else (84.0 if has_sub else 74.0))
     elif op == "add_tabs":
         if child.get("width") is not None:

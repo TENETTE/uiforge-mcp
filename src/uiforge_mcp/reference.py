@@ -262,8 +262,8 @@ CHEATSHEET = """\
 - `add_arc`: `cx, cy, radius, start_angle, end_angle, thickness=6, color, dash, cap="butt"|"round"` *(0°=3 o'clock, CW; gauges 135->405)*
 - `add_ticks`: `cx, cy, radius, start_angle, end_angle, count, major_every=0, length=8, major_length, labels=[...]` *(360° closed ring: `count=48, major_every=6`)*
 - `add_path`: `d="M ...", x=0, y=0, scale=1, fill, stroke, style`
-- `boolean_elements`: standalone `op="union"|"subtract"|"intersect"|"exclude"`; inside `batch` use `"operation"` (or `"op_type"`/`"boolean_op"`) since `"op"` is the batch op name!
-- `add_text`: `text, x, y, size=24, font="Inter", weight=400..900, anchor, align, color, max_width, fit_width, max_lines, letter_spacing, case, features, lang, no_l10n=False` *(set `no_l10n=True` on keycaps/serial codes so `pseudo-long` won't stretch them)*
+- `boolean_elements`: standalone `op="union"|"subtract"|"intersect"|"exclude"`, optional `layer`; inside `batch` use `"operation"` (or `"op_type"`/`"boolean_op"`) since `"op"` is the batch op name!
+- `add_text`: `text, x, y, size=24, font="Inter", weight=400..900, anchor` (`top-left|top|top-center|center|bottom|left|right|...`), `align, color, max_width, fit_width, max_lines, letter_spacing, case, features, lang, no_l10n=False` *(set `no_l10n=True` on keycaps/serial codes so `pseudo-long` won't stretch them)*
 - `add_icon`: `name, x, y, size=28, color="#f8fafc", stroke_width=2, filled=None, style` *(stores true absolute x/y; see `uiforge://icons`)*
 - `add_frame`: `x, y, width, height, preset="auto"|rpg_gold|royal_ornate|fantasy_parchment|scifi_hud|cyber_tech|glass_card|medieval_iron|luxury_minimal|cartoon_thick, title, accent, material, id_prefix` -> `inner_box`
 - `add_button`: `x, y, width, height, label, icon, keycap, variant="primary"|"secondary"|"ghost"|"danger"|"gold", corner, link, sfx="ui_click", states="auto", id` *(auto WCAG >= 5.2:1 across gradient stops, `$token`-aware, `no_l10n` keycaps, adapts cleanly to narrow widths)*
@@ -271,15 +271,15 @@ CHEATSHEET = """\
 - `add_gauge`: `cx, cy, radius=90, value=65, min_value=0, max_value=100, style="radial"|"semi"|"segmented", unit="", label, redline=0.8, ticks=8, bind_value, id` *(one-call AAA dial + ticks + conic arc + needle + spun metal hub + live bindings!)*
 - `add_slot`: `x, y, width=180, height=74, icon, label, sublabel, keycap, badge, rarity="common"|"uncommon"|"rare"|"epic"|"legendary"|"exotic", selected=False, cooldown=0, bind_cooldown, layout="horizontal"|"square", click_toggle=True, id` *(renders both `keycap` & `badge`, `sublabel` in both layouts, cooldown behind text)*
 - `add_tabs`: `x, y, items=[{"label","icon","link"}|str], width, height=42, active=0, gap=10, variant="cut"|"pill"|"underline", id`
-- `add_stat_card`: `x, y, label, value, subvalue, icon, accent, badge, width, height, compact=False, id` *(`compact=True` builds an auto-width hug pill; preserves `{placeholder}` case & renders `subvalue` on its own muted secondary line!)*
+- `add_stat_card`: `x, y, label, value, subvalue, icon, accent, badge, width, height, compact=False, id` *(`compact=True` builds an auto-width hug pill with optional inline `subvalue`; preserves `{placeholder}` case & renders `subvalue` cleanly!)*
 
 ## 3. Native Interactive Widgets (Web/React, Godot, Unity, Unreal UMG, Roblox, WPF/Avalonia/WinUI, Qt QML, ImGui)
-- `add_input`: `x, y, width=240, height=42, placeholder, value, input_type, label, bind, max_length`
-- `add_dropdown`: `x, y, width=220, height=40, options=[...], selected=0|"str", label, bind`
-- `add_slider`: `x, y, width=220, height=28, min=0, max=100, value=50, step=1, label, show_value=True, fill_color, bind`
-- `add_toggle`: `x, y, width=52, height=28, checked=False, variant="switch"|"checkbox", label, on_color, off_color, bind`
-- `add_scroll`: `x, y, width=280, height=220, items=[{"title","subtitle","badge"}|str], direction, item_height=38, gap=8`
-- **Label geometry:** `input`, `dropdown`, `slider` draw `label` ~22px **ABOVE `y`**; `toggle` draws `label` to the **RIGHT**.
+- `add_input`: `x, y, width=240, height=42, placeholder, value, input_type, label, label_color, text_color, bind, max_length`
+- `add_dropdown`: `x, y, width=220, height=40, options=[...], selected=0|"str", label, label_color, text_color, bind`
+- `add_slider`: `x, y, width=220, height=28, min=0, max=100, value=50, step=1, label, label_color, show_value=True, fill_color, bind`
+- `add_toggle`: `x, y, width=52, height=28, checked=False, variant="switch"|"checkbox", label, label_color, on_color, off_color, bind`
+- `add_scroll`: `x, y, width=280, height=220, items=[{"title","subtitle","badge"}|str], direction, item_height=38, gap=8, badge_color`
+- **Label geometry:** `input`, `dropdown`, `slider` draw `label` ~22px **ABOVE `y`**; `toggle` draws `label` to the **RIGHT** (`label_color` defaults to `text_color`).
 
 ## 4. Zero-Math Flex, Grid & Split Layout (`in`, `add_stack`, `add_grid`, `add_split`)
 - Any `add_*` op in `batch` accepts `"in": "<frame>.inner_box"` (or a split region name!) with relative `x`/`y`, `"width": "fill"|"50%"`, `"x": "center"`.
@@ -296,6 +296,7 @@ CHEATSHEET = """\
 - `set_interaction(canvas, id, trigger, action, ...)`:
   - Actions: `play`, `stop`, `set_state`, `clear_state`, `toggle_state` (element-scoped on element triggers!), `set_data` (`data={...}`), `reset_data`, `navigate`, `overlay`, `back`, `url`.
   - `remove=True` cleanly deletes matching rules without requiring `target`/`state`.
+- **Animations & Keyframes:** `create_animation(canvas, name, duration, loop=False, fps=30)` -> `set_keyframes(canvas, animation, target, property, keyframes=[[0, 0.55], [0.28, 1.0, "back-out"]], pivot=[cx, cy], stagger=0)` *(target is element `id` or `"group:<name>"`; properties: `dx`, `dy`, `scale`, `scale_x`, `scale_y`, `rotation`, `opacity`, `width`, `end_angle`, `style.glow.blur`, `style.fill`, `motion`; eases: `linear`, `quad-out`, `cubic-out`, `expo-out`, `back-out`, `spring-out`, `sine-in-out`)*.
 - Read `uiforge://materials` before picking PBR backgrounds (`text_safe: true` vs glossy `obsidian`/`chrome`).
 
 ## 6. QA & Exports

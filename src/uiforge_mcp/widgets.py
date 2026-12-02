@@ -189,7 +189,7 @@ def _render_toggle(renderer, el: dict, st: dict, region: tuple[int, int, int, in
             "id": f"{el['id']}__lbl", "type": "text", "text": str(el["label"]),
             "x": lbl_x, "y": y + eh * 0.5, "anchor": "middle-left",
             "size": _f(el, "size", 14.0), "font": el.get("font") or "Inter", "weight": 500,
-            "style": {"fill": str(el.get("text_color") or "#f8fafc")},
+            "style": {"fill": str(el.get("label_color") or el.get("text_color") or "#f8fafc")},
         })
 
 
@@ -253,7 +253,7 @@ def _render_dropdown(renderer, el: dict, st: dict, region: tuple[int, int, int, 
             "id": f"{el['id']}__lbl", "type": "text", "text": str(el["label"]),
             "x": x + 2, "y": y - 6, "anchor": "bottom-left",
             "size": max(11.0, fsize * 0.85), "font": el.get("font") or "Inter", "weight": 600,
-            "style": {"fill": str(el.get("label_color") or "#cbd5e1")},
+            "style": {"fill": str(el.get("label_color") or el.get("text_color") or "#cbd5e1")},
         })
 
 
@@ -309,7 +309,7 @@ def _render_input(renderer, el: dict, st: dict, region: tuple[int, int, int, int
             "id": f"{el['id']}__lbl", "type": "text", "text": str(el["label"]),
             "x": x + 2, "y": y - 6, "anchor": "bottom-left",
             "size": max(11.0, fsize * 0.8), "font": el.get("font") or "Inter", "weight": 600,
-            "style": {"fill": str(el.get("label_color") or "#cbd5e1")},
+            "style": {"fill": str(el.get("label_color") or el.get("text_color") or "#cbd5e1")},
         })
 
 
@@ -384,11 +384,14 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
                 "style": {"fill": item_sub},
             }, clip_mask=clip_m)
         if badge:
+            r_cols = getattr(renderer, "colors", None)
+            theme_bdg = (r_cols.get("accent") or r_cols.get("primary")) if isinstance(r_cols, dict) else None
+            badge_col = str(el.get("badge_color") or theme_bdg or "#38bdf8")
             _composite_sub(renderer, layer, px0, py0, {
                 "id": f"{el['id']}__ibdg_{i}", "type": "text", "text": badge,
                 "x": ix + iw - 10, "y": iy + ih * 0.5, "anchor": "middle-right",
                 "size": max(10.0, fsize * 0.85), "font": el.get("font") or "Inter", "weight": 700,
-                "style": {"fill": "#38bdf8"},
+                "style": {"fill": badge_col},
             }, clip_mask=clip_m)
 
     if show_bar:

@@ -487,9 +487,8 @@ def _add_mcp_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--toolset", choices=("full", "core", "game", "desktop", "web"), default=None,
-                   help="Limit exposed MCP tools to a focused profile to cut LLM token overhead.")
-    p.add_argument("--compact", action="store_true",
-                   help="Compress tool descriptions to cut MCP tool-list token footprint by ~60-70%.")
+                   help="Limit exposed MCP tools to a focused profile (compact low-token schemas are always enabled by default).")
+    p.add_argument("--compact", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--auth-token", default=None,
                    help="Require Authorization: Bearer <token> on HTTP/SSE transport (or set UIFORGE_MCP_AUTH_TOKEN).")
     p.add_argument("--sandbox-exports", action="store_true",

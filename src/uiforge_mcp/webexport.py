@@ -236,9 +236,19 @@ def _style_css(ctx: _Ctx, el: dict, st: dict, w: float, h: float, text: bool = F
         if layers:
             css["background"] = ", ".join(reversed(layers))
     strokes = _stroke_specs(st, ctx.colors) if not text else []
-    if len(strokes) > 1 or any(s["dash"] or s["offset"] or s["sides"] or isinstance(s["paint"], dict) for s in strokes):
+    if len(strokes) > 1 or any(s["dash"] or s["offset"] or isinstance(s["paint"], dict) for s in strokes):
         return None
-    shadows = ctx.shadows(st, strokes[0] if strokes else None) if not text else []
+    side_stroke = strokes[0] if (strokes and strokes[0]["sides"]) else None
+    if side_stroke is not None:
+        if side_stroke.get("align", "inside") != "inside":
+            return None
+        scol = ctx.color(side_stroke["paint"])
+        sw = _n(float(side_stroke["width"]))
+        for side in side_stroke["sides"]:
+            if side in ("top", "right", "bottom", "left"):
+                css[f"border-{side}"] = f"{sw}px solid {scol}"
+        css["box-sizing"] = "border-box"
+    shadows = ctx.shadows(st, None if side_stroke is not None else (strokes[0] if strokes else None)) if not text else []
     if shadows is None:
         return None
     if shadows:
@@ -632,7 +642,8 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
             else:
                 title, sub, badge = str(raw_item), "", ""
             sub_h = f'<div style="font-size:{_n(max(10.0, fsize * 0.82))}px;color:{scol}">{html.escape(sub)}</div>' if sub else ""
-            bdg_h = f'<span style="margin-left:auto;color:#38bdf8;font-weight:700;font-size:{_n(max(10.0, fsize * 0.85))}px">{html.escape(badge)}</span>' if badge else ""
+            bdg_col = ctx.color(el.get("badge_color") or ctx.colors.get("accent") or ctx.colors.get("primary") or "#38bdf8")
+            bdg_h = f'<span style="margin-left:auto;color:{bdg_col};font-weight:700;font-size:{_n(max(10.0, fsize * 0.85))}px">{html.escape(badge)}</span>' if badge else ""
             parts_html.append(
                 f'<div class="scroll-item" style="min-height:{_n(row_h)}px;flex:0 0 auto;border-radius:6px;background:{ifill};'
                 f'color:{icol};font-size:{_n(fsize)}px;padding:6px 10px;display:flex;align-items:center;gap:8px">'
@@ -766,7 +777,7 @@ def _widget_chrome(ctx: _Ctx, el: dict, eid: str, layout: str, W: float, H: floa
         lcss = {
             "left": f"{_n(lx)}px", "top": f"{_n(ly)}px",
             "font-family": f"'{font}',sans-serif", "font-size": f"{_n(lsize)}px",
-            "font-weight": "600", "color": ctx.color(el.get("label_color", "#cbd5e1")),
+            "font-weight": "600", "color": ctx.color(el.get("label_color") or el.get("text_color") or "#cbd5e1"),
             "line-height": "1.2", "white-space": "nowrap", "cursor": "pointer",
         }
         _pin_shift(lcss, lx, ly, None, lh)
@@ -782,7 +793,7 @@ def _widget_chrome(ctx: _Ctx, el: dict, eid: str, layout: str, W: float, H: floa
             lcss = {
                 "left": f"{_n(lx)}px", "top": f"{_n(ly)}px",
                 "font-family": f"'{font}',sans-serif", "font-size": f"{_n(lsize)}px",
-                "font-weight": "600", "color": ctx.color(el.get("text_color", "#cbd5e1")),
+                "font-weight": "600", "color": ctx.color(el.get("label_color") or el.get("text_color") or "#cbd5e1"),
                 "line-height": "1.2", "white-space": "nowrap", "cursor": "pointer",
             }
             _pin_shift(lcss, lx, ly, None, lh)
@@ -808,7 +819,7 @@ def _widget_chrome(ctx: _Ctx, el: dict, eid: str, layout: str, W: float, H: floa
             "left": f"{_n(lbl_x)}px", "top": f"{_n(y)}px", "height": f"{_n(h)}px",
             "display": "flex", "align-items": "center",
             "font-family": f"'{font}',sans-serif", "font-size": f"{_n(fsize)}px",
-            "font-weight": "500", "color": ctx.color(el.get("text_color", "#f8fafc")),
+            "font-weight": "500", "color": ctx.color(el.get("label_color") or el.get("text_color") or "#f8fafc"),
             "white-space": "nowrap", "cursor": "pointer",
         }
         _pin_shift(lcss, lbl_x, y, None, h)
@@ -1789,7 +1800,7 @@ _JSX_ATTR = {"class": "className", "for": "htmlFor", "tabindex": "tabIndex", "sr
 _JSX_NUM_ATTR = {"tabindex", "maxlength"}
 
 
-def _style_object(css: str) -> str:
+def _style_object(css: str, typescript: bool = False) -> str:
     parts, depth, cur = [], 0, ""
     for ch in css:
         depth += (ch == "(") - (ch == ")")
@@ -1800,13 +1811,19 @@ def _style_object(css: str) -> str:
             cur += ch
     parts.append(cur)
     items = []
+    has_custom_prop = False
     for part in parts:
         prop, _, val = part.partition(":")
         prop, val = prop.strip(), val.strip()
         if prop and val:
+            if prop.startswith("--"):
+                has_custom_prop = True
             key = prop if prop.startswith("--") else re.sub(r"-([a-z])", lambda m: m.group(1).upper(), prop)
             items.append(f"{json.dumps(key)}: {json.dumps(val)}")
-    return "{{" + ", ".join(items) + "}}"
+    obj = "{" + ", ".join(items) + "}"
+    if typescript and has_custom_prop:
+        return "{(" + obj + ") as CSSProperties}"
+    return "{" + obj + "}"
 
 
 _TW_PROP = {
@@ -1854,11 +1871,13 @@ def _css_to_tailwind(css: str) -> tuple[list[str], str]:
 class _Jsx(HTMLParser):
     """HTML (from the web export) -> JSX: className, style objects (or Tailwind classes), imported images."""
 
-    def __init__(self, images: dict, tailwind: bool = False) -> None:
+    def __init__(self, images: dict, tailwind: bool = False, typescript: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.out: list[str] = []
         self.images = images
         self.tailwind = tailwind
+        self.typescript = typescript
+        self.uses_css_properties = False
 
     def _attrs(self, tag: str, attrs: list) -> str:
         res = []
@@ -1877,7 +1896,10 @@ class _Jsx(HTMLParser):
             if name == "data-gsvg":
                 res.append(f"dangerouslySetInnerHTML={{{{ __html: SVG_{value} }}}}")
             elif name == "style":
-                res.append(f"style={_style_object(value or '')}")
+                sobj = _style_object(value or '', typescript=self.typescript)
+                if "as CSSProperties" in sobj:
+                    self.uses_css_properties = True
+                res.append(f"style={sobj}")
             elif name == "class" and extra_tw:
                 base = re.sub(r"\bel\b", "el absolute m-0", value or "") if self.tailwind else (value or "")
                 res.append(f"className={{{json.dumps((base + ' ' + ' '.join(extra_tw)).strip(), ensure_ascii=False)}}}")
@@ -1921,7 +1943,7 @@ class _Jsx(HTMLParser):
             self.out.append('{" "}')
 
 
-def to_jsx(body: str, tailwind: bool = False) -> tuple[str, dict, list[str]]:
+def to_jsx(body: str, tailwind: bool = False, typescript: bool = False) -> tuple[str, dict, list[str]]:
     """(jsx, {asset path: import name}, [svg markup]) for a page body."""
     svgs: list[str] = []
 
@@ -1930,7 +1952,7 @@ def to_jsx(body: str, tailwind: bool = False) -> tuple[str, dict, list[str]]:
         return f'{m.group(1)} data-gsvg="{len(svgs) - 1}"></div>'
     body = re.sub(r'(<div class="el vec"[^>]*)>(<svg.*?</svg>)</div>', keep, body, flags=re.S)
     images: dict = {}
-    p = _Jsx(images, tailwind=tailwind)
+    p = _Jsx(images, tailwind=tailwind, typescript=typescript)
     p.feed(body)
     p.close()
     return "\n      ".join(p.out), images, svgs
@@ -1961,8 +1983,13 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
         scoped_page_css = _scope_css_rules(part.get("page_css_list") or [], cls)
         (comp_dir / f"{name}.css").write_text(part["fonts_css"] + f".{cls}{{{part['size']};{part['bg_css']}}}"
                                               + scoped_page_css + "\n", encoding="utf-8")
-        jsx, images, svgs = to_jsx(part["body"], tailwind=tailwind)
-        lines = ["import { useEffect, useRef } from 'react';", "import './styles.css';", f"import './{name}.css';",
+        jsx, images, svgs = to_jsx(part["body"], tailwind=tailwind, typescript=typescript)
+        react_imp = (
+            "import { useEffect, useRef, type CSSProperties } from 'react';"
+            if (typescript and "as CSSProperties" in jsx)
+            else "import { useEffect, useRef } from 'react';"
+        )
+        lines = [react_imp, "import './styles.css';", f"import './{name}.css';",
                  "import { uiforgeAttach, uiforgeApplyData } from './uiforge-runtime.js';"]
         lines += [f"import {var} from './{path}';" for path, var in images.items()]
         lines += ["", f"const IX = {json.dumps(part['ix'], ensure_ascii=False)};"]

@@ -12,9 +12,9 @@ uiforge
 uiforge ui --app                       # Frameless native window (pywebview or Edge/Chrome --app)
 uiforge ui --workspace ./my-project/.uiforge
 
-# MCP Mode — headless MCP server only (stdio by default)
+# MCP Mode — headless MCP server only (stdio by default; compact low-token schemas built in)
 uiforge-mcp
-uiforge-mcp mcp --toolset game --compact
+uiforge-mcp mcp --toolset game
 
 # Combined Mode — Studio UI + MCP server live on the same synced workspace
 uiforge combined
@@ -53,7 +53,7 @@ Add `--local-python` if you installed UIForge into a local virtual environment a
 
 > To enable GPU acceleration, pass `"--from", "uiforge-mcp[nvidia]", "uiforge-mcp"` (NVIDIA CUDA 12 + WebGPU) or `"uiforge-mcp[amd]"` / `"uiforge-mcp[intel]"` / `"uiforge-mcp[apple]"` (WebGPU).
 >
-> To run **Combined Mode** automatically whenever your AI client connects, append `"combined"` (or `"serve", "--mode", "combined"`) to `args` / `command`. To cut LLM token usage by up to 77%, append `"mcp", "--toolset", "core", "--compact"` (or `game` / `desktop` / `web`).
+> To run **Combined Mode** automatically whenever your AI client connects, append `"combined"` (or `"serve", "--mode", "combined"`) to `args` / `command`. Compact low-token schemas (~58% smaller) are built in by default; to narrow exposed tools further (up to 79% reduction), append `"mcp", "--toolset", "core"` (or `game` / `desktop` / `web`).
 
 ### OpenCode v2 (`opencode.json` or `~/.config/opencode/opencode.json`)
 

@@ -365,12 +365,43 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
     state_transitions: dict[str, list[dict]] = {a: [] for a in anim_names}
     listeners: list[dict] = []
 
-    for idx, inter in enumerate(interactions):
-        ev = str(inter.get("trigger") or inter.get("on") or "click").lower()
+    anim_interactions: list[dict] = []
+    for inter in interactions:
+        act = str(inter.get("action") or "").strip().lower()
+        trig = str(inter.get("trigger") or inter.get("on") or "").strip().lower()
+        to_st = str(inter.get("animation") or inter.get("state") or "")
+        # Only turn interactions that actually control an exported animation (or end:<anim> chaining)
+        # into dotLottie state transitions — ignore unrelated UI actions like set_data / navigate / toggle_state.
+        if act in ("play", "stop") and to_st in anim_set:
+            anim_interactions.append(inter)
+        elif trig.startswith("end:") and to_st in anim_set:
+            anim_interactions.append(inter)
+        elif not act and to_st in anim_set:
+            anim_interactions.append(inter)
+
+    for idx, inter in enumerate(anim_interactions):
+        ev = str(inter.get("trigger") or inter.get("on") or "click").strip().lower()
         target_el = str(inter.get("id") or inter.get("target") or "")
         to_state = str(inter.get("animation") or inter.get("state") or "")
-        to_anim = to_state if to_state in anim_set else (anim_names[1] if len(anim_names) > 1 else initial_anim)
+        to_anim = to_state if to_state in anim_set else initial_anim
         in_name = f"is_{to_anim}_{idx}" if to_anim != initial_anim else f"active_{idx}"
+
+        if ev.startswith("end:"):
+            src_anim = ev.split(":", 1)[1].strip()
+            if src_anim in anim_set and to_anim in anim_set and src_anim != to_anim:
+                done_in = f"done_{src_anim}"
+                ensure_input("Boolean", done_in, False)
+                listeners.append({
+                    "type": "OnComplete",
+                    "stateName": src_anim,
+                    "actions": [{"type": "SetBoolean", "inputName": done_in, "value": True}],
+                })
+                state_transitions[src_anim].append({
+                    "type": "Transition",
+                    "toState": to_anim,
+                    "guards": [{"type": "Boolean", "inputName": done_in, "conditionType": "Equal", "compareTo": True}],
+                })
+            continue
 
         if ev == "hover":
             ensure_input("Boolean", in_name, False)
@@ -445,7 +476,7 @@ def build_state_machine(canvas: dict, anim_names: list[str], anim_meta: dict[str
                     "guards": [{"type": "Boolean", "inputName": in_name, "conditionType": "Equal", "compareTo": False}],
                 })
 
-    auto_cycle = not interactions and len(anim_names) >= 2
+    auto_cycle = not anim_interactions and len(anim_names) >= 2
     cycle_order = [initial_anim] + [a for a in anim_names if a != initial_anim]
     if auto_cycle:
         ensure_input("Numeric", "state_index", 0.0)

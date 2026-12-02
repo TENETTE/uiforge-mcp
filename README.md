@@ -59,8 +59,8 @@ pip install "uiforge-mcp[nvidia]"   # CUDA 12 + WebGPU
 pip install "uiforge-mcp[wgpu]"     # AMD / Intel / Apple Metal
 pip install "uiforge-mcp[desktop]"  # pywebview native window
 
-# Shrink MCP tool-list tokens by up to 77%
-uiforge-mcp mcp --toolset game --compact   # core | game | desktop | web | full
+# Compact low-token MCP schemas are built in by default (~58% smaller); optional focused toolsets cut up to 79%
+uiforge-mcp mcp --toolset game   # full (default) | game | desktop | web | core
 ```
 
 </details>

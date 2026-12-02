@@ -9,7 +9,7 @@ This matrix documents official API verification performed via live documentation
 | Mode | Command | Runtime Requirements | Verification Status |
 | --- | --- | --- | --- |
 | **Human Mode (Studio UI)** | `uiforge` / `uiforge ui` (`--app` for native window) | Core Python deps only (`pillow`, `numpy`, `opencv-python-headless`, `uharfbuzz`, `pyclipper`). **Zero runtime `mcp` dependency.** Optional `[desktop]` (`pywebview`) or system Edge/Chrome `--app=`. | **Verified live in headless Chrome CDP (0 JS errors) & with `mcp` blocked in `sys.modules`** |
-| **MCP Mode** | `uiforge-mcp` / `uiforge mcp` (`--transport stdio\|http`) | Core Python deps + `mcp>=1.2`. No UI server started. Supports `--toolset`, `--compact`, `--auth-token`, `--sandbox-exports`. | **Verified live via `mcp 2.x` tool/resource/prompt suite & HTTP auth tests** |
+| **MCP Mode** | `uiforge-mcp` / `uiforge mcp` (`--transport stdio\|http`) | Core Python deps + `mcp>=1.2`. No UI server started. Built-in compact low-token schemas; supports `--toolset`, `--auth-token`, `--sandbox-exports`. | **Verified live via `mcp 2.x` tool/resource/prompt suite & HTTP auth tests** |
 | **Combined Mode (MCP + UI)** | `uiforge combined` / `uiforge serve --mode combined` | Runs MCP server + Studio UI on one shared synced workspace (`Store` `RLock` + `mkstemp`/`fsync`/`os.replace` + disk watcher + SSE). Also syncs across separate `uiforge-mcp` + `uiforge ui` processes. | **Verified live in-process, cross-process disk sync, SSE & 8-thread concurrency stress test** |
 
 ---

@@ -36,7 +36,7 @@ def ws(tmp_path):
     s.set_export_sandbox(None)
     yield tmp_path
     s.set_export_sandbox(None)
-    s.configure_server("full", compact=False)
+    s.configure_server("full")
     s.set_store(None)
 
 
@@ -567,16 +567,19 @@ def test_15_ticks_slots_delete_exports_and_input_validation(ws, tmp_path):
 
 
 def test_16_tool_stats_annotations_activity_log_sandbox_and_docs_accuracy(ws, tmp_path, monkeypatch):
-    # 1. tool_stats tracks programmatic configure_server() and handles uppercase env var
-    s.configure_server("core", compact=True)
+    # 1. tool_stats defaults to compact shrunk schemas and respects explicit opt-out
+    s.configure_server("core")
     st_now = s.tool_stats()
     assert st_now["toolset"] == "core" and st_now["compact"] is True
-    s.configure_server("full", compact=False)
+    s.configure_server("full")
 
-    monkeypatch.setenv("UIFORGE_MCP_COMPACT_TOOLS", "TRUE")
+    monkeypatch.setenv("UIFORGE_MCP_COMPACT_TOOLS", "0")
+    s._ACTIVE_COMPACT = None
+    assert s.tool_stats()["compact"] is False
+    monkeypatch.delenv("UIFORGE_MCP_COMPACT_TOOLS", raising=False)
     s._ACTIVE_COMPACT = None
     assert s.tool_stats()["compact"] is True
-    s.configure_server("full", compact=False)
+    s.configure_server("full")
 
     # 2. qa_screen has readOnlyHint=True
     tools = {t.name: t for t in asyncio.run(s.mcp.list_tools())}

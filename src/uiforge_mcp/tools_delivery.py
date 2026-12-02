@@ -850,15 +850,19 @@ ROBLOX_WEIGHT = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 5
                  700: "Bold", 800: "ExtraBold", 900: "Heavy"}
 
 
-def _pieces(c: dict, scale: float, bake_text: bool, language: str | None):
+def _pieces(c: dict, scale: float, bake_text: bool, language: str | None, allow_color_rect: bool = False):
     """Split a screen into image pieces (one per group, or per ungrouped/dynamic element) and text nodes,
     in draw order. Elements targeted by data bindings, animation tracks, links or individual click rules
     are kept as independent nodes so generated engine controllers can look them up by exact id."""
     st = store()
     r = st.renderer(c, scale, language=language)
     r1 = st.renderer(c, 1.0, language=language)
+    bound_props_by_id: dict[str, set[str]] = {}
+    for b in (c.get("bindings") or []):
+        if b.get("target"):
+            bound_props_by_id.setdefault(str(b["target"]), set()).add(str(b.get("property", "")))
     dynamic_ids = (
-        {b.get("target") for b in (c.get("bindings") or []) if b.get("target")}
+        set(bound_props_by_id.keys())
         | {t.get("target") for a in (c.get("animations") or {}).values()
            for t in (a.get("tracks") or []) if t.get("target") and not str(t.get("target")).startswith("group:")}
         | {rule.get("id") for rule in (c.get("interactions") or [])
@@ -890,6 +894,35 @@ def _pieces(c: dict, scale: float, bake_text: bool, language: str | None):
             nodes.append({"kind": el["type"], "id": el["id"], "box": (x0, y0, x1, y1), "pin": el.get("pin") or {},
                           "el": el})
             continue
+        # Native ColorRect for Godot dynamic rect bindings (zero-height cooldowns or color-bound bar fills)
+        # so zero-size bound rects are never dropped and color bindings set exact Color instead of dark multiply!
+        if allow_color_rect and el["type"] == "rect" and el["id"] in bound_props_by_id:
+            bprops = bound_props_by_id[el["id"]]
+            en = r1._nums(el)
+            est = r1._nums(resolve_style(el.get("style"), st.theme))
+            ew = float(en.get("width", 0.0))
+            eh = float(en.get("height", 0.0))
+            f_raw = est.get("fill")
+            is_simple_fill = (
+                not (est.get("pbr") or est.get("light") or est.get("glass") or est.get("texture"))
+                and (isinstance(f_raw, str) or (isinstance(f_raw, dict) and str(f_raw.get("type", "")).lower() in ("linear", "radial", "solid")))
+            )
+            wants_color_bind = bool(bprops & {"fill", "style.fill", "color", "style.color"})
+            is_zero_dim = (ew <= 0.5 or eh <= 0.5)
+            if (is_zero_dim or (wants_color_bind and is_simple_fill)):
+                from .colors import parse_color
+                fill_raw = est.get("fill")
+                if isinstance(fill_raw, dict):
+                    stops = fill_raw.get("stops") or []
+                    fill_raw = stops[0][1] if (stops and isinstance(stops[0], (list, tuple)) and len(stops[0]) >= 2) else "#ffffff"
+                rgba = parse_color(fill_raw if isinstance(fill_raw, str) else "#ffffff", r1.colors)
+                ex, ey = float(en.get("x", 0.0)), float(en.get("y", 0.0))
+                nodes.append({
+                    "kind": "color_rect", "id": slugify(el["id"], "piece"),
+                    "box": (ex, ey, ex + max(0.0, ew), ey + max(0.0, eh)),
+                    "pin": el.get("pin") or {}, "color": rgba, "el": el, "members": [el["id"]],
+                })
+                continue
         if el.get("group") and el["id"] not in dynamic_ids:
             if el["group"] in groups_done:
                 continue
@@ -909,9 +942,14 @@ def _pieces(c: dict, scale: float, bake_text: bool, language: str | None):
         if bbox is None:
             continue
         piece = img.crop(bbox)
-        nodes.append({"kind": "image", "id": slugify(name, "piece"), "img": piece,
-                      "box": (bbox[0] / scale, bbox[1] / scale, bbox[2] / scale, bbox[3] / scale),
-                      "pin": members[0].get("pin") or {}, "members": [e["id"] for e in members]})
+        nd_info: dict[str, Any] = {
+            "kind": "image", "id": slugify(name, "piece"), "img": piece,
+            "box": (bbox[0] / scale, bbox[1] / scale, bbox[2] / scale, bbox[3] / scale),
+            "pin": members[0].get("pin") or {}, "members": [e["id"] for e in members],
+        }
+        if len(members) == 1:
+            nd_info["el"] = members[0]
+        nodes.append(nd_info)
     used_ids: set[str] = set()
     for nd in nodes:
         nid = nd["id"]
@@ -977,21 +1015,33 @@ def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors
         anchors = [f"anchor_left = {al:.4f}", f"anchor_top = {at:.4f}", f"anchor_right = {ar:.4f}",
                    f"anchor_bottom = {ab:.4f}", f"offset_left = {ol:.2f}", f"offset_top = {ot:.2f}",
                    f"offset_right = {orr:.2f}", f"offset_bottom = {ob:.2f}"]
-        if node["kind"] == "image":
+        if node["kind"] == "color_rect":
+            body += [
+                f'[node name="{_ident_node(node["id"])}" type="ColorRect" parent="."]',
+                "layout_mode = 1", *anchors, "mouse_filter = 2",
+                f"color = {_godot_color(node['color'])}", "",
+            ]
+        elif node["kind"] == "image":
             tex = ext("Texture2D", node["file"])
+            el_meta = node.get("el") or {}
+            piv_lines: list[str] = []
+            orig = el_meta.get("origin")
+            if isinstance(orig, (list, tuple)) and len(orig) == 2:
+                piv_lines.append(f"pivot_offset = Vector2({float(orig[0]) - x0:.2f}, {float(orig[1]) - y0:.2f})")
             if node.get("nine"):
                 b = node["nine"]
                 body += [f'[node name="{_ident_node(node["id"])}" type="NinePatchRect" parent="."]', "layout_mode = 1",
-                         *anchors, "mouse_filter = 2", f'texture = ExtResource("{tex}")',
+                         *anchors, *piv_lines, "mouse_filter = 2", f'texture = ExtResource("{tex}")',
                          f"patch_margin_left = {b['left']}", f"patch_margin_top = {b['top']}",
                          f"patch_margin_right = {b['right']}", f"patch_margin_bottom = {b['bottom']}", ""]
             else:
                 body += [f'[node name="{_ident_node(node["id"])}" type="TextureRect" parent="."]', "layout_mode = 1",
-                         *anchors, "mouse_filter = 2", f'texture = ExtResource("{tex}")', "expand_mode = 1", ""]
+                         *anchors, *piv_lines, "mouse_filter = 2", f'texture = ExtResource("{tex}")', "expand_mode = 1", ""]
         elif node["kind"] == "input":
             el = node["el"]
             nid = _ident_node(node["id"])
             if el.get("label"):
+                from .colors import parse_color
                 ex, ey = float(el.get("x", x0)), float(el.get("y", y0))
                 ew = max(16.0, float(el.get("width", x1 - x0)))
                 lal, lar, lol, lorr = _anchor_axis(pin.get("x", "left"), ex + 2, ex + ew, W)
@@ -999,10 +1049,11 @@ def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors
                 l_anchors = [f"anchor_left = {lal:.4f}", f"anchor_top = {lat:.4f}", f"anchor_right = {lar:.4f}",
                              f"anchor_bottom = {lab:.4f}", f"offset_left = {lol:.2f}", f"offset_top = {lot:.2f}",
                              f"offset_right = {lorr:.2f}", f"offset_bottom = {lob:.2f}"]
+                lbl_rgba = parse_color(str(el.get("label_color") or el.get("text_color") or "#cbd5e1"), colors)
                 body += [f'[node name="{nid}_Label" type="Label" parent="."]', "layout_mode = 1", *l_anchors,
                          f'text = {json.dumps(str(el["label"]), ensure_ascii=False)}',
                          f"theme_override_font_sizes/font_size = {max(11, int(round(float(el.get('size', 15)) * 0.8)))}",
-                         "theme_override_colors/font_color = Color(0.7961, 0.8353, 0.8824, 1.0000)", ""]
+                         f"theme_override_colors/font_color = {_godot_color(lbl_rgba)}", ""]
             from .widgets import widget_colors_summary
             wc = widget_colors_summary(el, colors)
             props = [f'[node name="{nid}" type="LineEdit" parent="."]', "layout_mode = 1", *anchors,
@@ -1495,10 +1546,13 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         return cands[0][3]
 
     declared_click: set[str] = set()
+    wired_nav_targets: set[str] = set()
     for rule in ix:
         rid = rule["id"]
         target_node = _resolve_godot_click_target(rid)
         if rule["trigger"] == "click" and target_node:
+            if rule.get("action") in ("navigate", "overlay", "back", "url"):
+                wired_nav_targets.add(target_node)
             vname = f"n_{_gd_var(target_node)}"
             if vname not in declared_click:
                 declared_click.add(vname)
@@ -1510,6 +1564,32 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
             lines.append(
                 f'\tif {vname} is Control: {vname}.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _run_rule({json.dumps(rule, ensure_ascii=False)}))'
             )
+    # Also wire canvas.links (e.g. add_button(link="...")) onto click handlers when not already covered by interactions
+    for lid, raw_link in (c.get("links") or {}).items():
+        if isinstance(raw_link, dict):
+            ltgt = str(raw_link.get("target") or "back")
+            lmode = str(raw_link.get("mode") or "navigate")
+        else:
+            ltgt = str(raw_link or "back")
+            lmode = "back" if ltgt == "back" else "navigate"
+        target_node = _resolve_godot_click_target(lid)
+        if not target_node and lid in el_group and el_group[lid]:
+            target_node = _resolve_godot_click_target(f"group:{el_group[lid]}")
+        if not target_node or target_node in wired_nav_targets:
+            continue
+        wired_nav_targets.add(target_node)
+        lrule = {"id": lid, "trigger": "click", "action": lmode, "target": ltgt, "sfx": "ui_click"}
+        vname = f"n_{_gd_var(target_node)}"
+        if vname not in declared_click:
+            declared_click.add(vname)
+            lines += [
+                f'\tvar {vname} := get_node_or_null("{target_node}")',
+                f"\tif {vname} is Control:",
+                f"\t\t{vname}.mouse_filter = Control.MOUSE_FILTER_STOP",
+            ]
+        lines.append(
+            f'\tif {vname} is Control: {vname}.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _run_rule({json.dumps(lrule, ensure_ascii=False)}))'
+        )
     for n in inputs:
         nid = _ident_node(n["id"])
         gv = _gd_var(nid, "inp")
@@ -1563,6 +1643,7 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
                 f'\t\tfor k in data: txt_{gv} = txt_{gv}.replace("{{" + str(k) + "}}", str(data[k]))',
                 f"\t\tlbl_{gv}.text = txt_{gv}",
             ]
+    el_base_rot = {e["id"]: float(e.get("rotation") or 0.0) for e in c.get("elements", [])}
     declared_b: set[str] = set()
     for b in binds:
         tgt = _ident_node(b["target"])
@@ -1586,7 +1667,11 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         elif prop == "y":
             lines.append(f"\tif b_{gv} is Control: b_{gv}.position.y = float({gexpr})")
         elif prop == "rotation":
-            lines.append(f"\tif b_{gv} is Control: b_{gv}.rotation_degrees = float({gexpr})")
+            brot = el_base_rot.get(str(b["target"]), 0.0)
+            if abs(brot) > 1e-6:
+                lines.append(f"\tif b_{gv} is Control: b_{gv}.rotation_degrees = float({gexpr}) - {brot:g}")
+            else:
+                lines.append(f"\tif b_{gv} is Control: b_{gv}.rotation_degrees = float({gexpr})")
         elif prop in ("opacity", "style.opacity"):
             lines.append(f"\tif b_{gv} is CanvasItem: b_{gv}.modulate.a = clampf(float({gexpr}), 0.0, 1.0)")
         elif prop == "visible":
@@ -1594,7 +1679,8 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         elif prop == "text":
             lines.append(f'\tif b_{gv} and b_{gv}.has_method("set_text"): b_{gv}.text = str({gexpr})')
         elif prop in ("style.fill", "fill", "style.color", "color"):
-            lines.append(f"\tif b_{gv} is CanvasItem: b_{gv}.modulate = Color.html(str({gexpr}))")
+            lines.append(f"\tif b_{gv} is ColorRect: b_{gv}.color = Color.html(str({gexpr}))")
+            lines.append(f"\telif b_{gv} is CanvasItem: b_{gv}.modulate = Color.html(str({gexpr}))")
         else:
             lines.append(f"\t# binding: {b['target']}.{prop} = {gexpr}")
     key_rules = [r for r in ix if str(r.get("trigger", "")).startswith("key:")]
@@ -2248,7 +2334,7 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
     scale = max(0.5, min(4.0, float(scale)))
     base = slugify(name or c["id"], "screen")
     folder = _out_dir(out_dir, f"screens/{base}")
-    nodes, warnings = _pieces(c, scale, bake_text, language)
+    nodes, warnings = _pieces(c, scale, bake_text, language, allow_color_rect=(engine == "godot"))
     colors = st.renderer(c).colors
     fonts_copied = []
     font_target_dir = shared_fonts_dir if shared_fonts_dir is not None else folder
@@ -2331,7 +2417,7 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
         outs, nxt = write_desktop(engine, c, nodes, folder, base, colors)
         files += [o.name for o in outs]
     result: dict = {"folder": str(folder), "engine": engine, "files": files,
-                    "pieces": [n["id"] for n in nodes if n["kind"] == "image"],
+                    "pieces": [n["id"] for n in nodes if n["kind"] in ("image", "color_rect")],
                     "texts": [n["id"] for n in nodes if n["kind"] == "text"],
                     "widgets": [n["id"] for n in nodes if n["kind"] in ("input", "scroll", "slider", "toggle", "dropdown")], "next": nxt}
     if fonts_copied:
@@ -2589,7 +2675,10 @@ def export_project(canvases: list[str] | str, engine: str = "godot", out_dir: st
             f"\tif not SCREENS.has(screen_id):\n\t\tpush_warning(\"Unknown screen: \" + screen_id)\n\t\treturn\n"
             f"\t_stack.append(screen_id)\n\t_mount(screen_id)\n\n"
             f"func _mount(screen_id: String) -> void:\n"
-            f"\tif _active:\n\t\t_active.queue_free()\n"
+            f"\tif _active:\n"
+            f'\t\tif "data" in _active and _active.data is Dictionary:\n'
+            f"\t\t\tshared_data.merge(_active.data, true)\n"
+            f"\t\t_active.queue_free()\n"
             f"\tvar scene: PackedScene = load(SCREENS[screen_id])\n"
             f"\tif scene == null: return\n"
             f"\t_active = scene.instantiate()\n\tadd_child(_active)\n"

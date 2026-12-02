@@ -5,7 +5,7 @@
 ## Quick Launch
 
 - Human Mode (standalone UI, no MCP required): `uiforge` or `uiforge ui` (`--app` for frameless desktop window)
-- MCP Mode (stdio or Streamable HTTP): `uiforge-mcp` or `uiforge mcp --toolset core|game|desktop|web|full --compact`
+- MCP Mode (stdio or Streamable HTTP; compact low-token schemas built in): `uiforge-mcp` or `uiforge mcp --toolset full|game|desktop|web|core`
 - Combined Mode (MCP + Studio UI live together): `uiforge combined` or `uiforge serve --mode combined`
 - Diagnostics & client setup: `uiforge-mcp doctor`, `uiforge-mcp setup opencode|claude|codex|vscode|visualstudio|antigravity|cursor|windsurf --write`
 

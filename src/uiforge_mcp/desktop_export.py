@@ -195,12 +195,75 @@ def _click_commands(c: dict) -> list[tuple[dict, str]]:
     ix = [r for r in (c.get("interactions") or []) if r.get("trigger") == "click"]
     out: list[tuple[dict, str]] = []
     used: set[str] = set()
+    covered_nav_ids: set[str] = set()
+    el_group = {e["id"]: e.get("group") for e in (c.get("elements") or [])}
     for idx, rule in enumerate(ix):
-        cmd_name = _pascal(rule["id"].replace("group:", "")) + "Command"
+        rid = str(rule.get("id", ""))
+        if rule.get("action") in ("navigate", "overlay", "back", "url"):
+            covered_nav_ids.add(rid)
+            if rid.startswith("group:"):
+                gname = rid[6:]
+                for eid, eg in el_group.items():
+                    if eg == gname:
+                        covered_nav_ids.add(eid)
+        cmd_name = _pascal(rid.replace("group:", "")) + "Command"
         if cmd_name in used:
             cmd_name = f"{cmd_name}{idx}"
         used.add(cmd_name)
         out.append((rule, cmd_name))
+    for lid, raw_link in (c.get("links") or {}).items():
+        if lid in covered_nav_ids or (el_group.get(lid) and f"group:{el_group[lid]}" in covered_nav_ids):
+            continue
+        if isinstance(raw_link, dict):
+            ltgt = str(raw_link.get("target") or "back")
+            lmode = str(raw_link.get("mode") or "navigate")
+        else:
+            ltgt = str(raw_link or "back")
+            lmode = "back" if ltgt == "back" else "navigate"
+        lrule = {"id": lid, "trigger": "click", "action": lmode, "target": ltgt, "sfx": "ui_click"}
+        cmd_name = _pascal(str(lid)) + "Command"
+        n_idx = 2
+        while cmd_name in used:
+            cmd_name = f"{_pascal(str(lid))}Command{n_idx}"
+            n_idx += 1
+        used.add(cmd_name)
+        out.append((lrule, cmd_name))
+    return out
+
+
+def _resolve_desktop_click_targets(c: dict, nodes: list[dict], cmds: list[tuple[dict, str]]) -> dict[str, str]:
+    """Map each desktop click command to the largest visual node (e.g. tab/button *_bg) in its target group."""
+    el_group = {e["id"]: e.get("group") for e in (c.get("elements") or [])}
+    node_by_id = {nd["id"]: nd for nd in nodes}
+    out: dict[str, str] = {}
+    for rule, cmd_name in cmds:
+        rid = str(rule.get("id", ""))
+        gname = rid[6:] if rid.startswith("group:") else el_group.get(rid)
+        if not gname:
+            if rid in node_by_id:
+                out[rid] = cmd_name
+            continue
+        cands: list[tuple[int, float, int, str]] = []
+        for nd in nodes:
+            nid = nd["id"]
+            belongs = (
+                nid == rid
+                or nid == gname
+                or (nd.get("el") or {}).get("group") == gname
+                or el_group.get(nid) == gname
+                or any(el_group.get(mid) == gname for mid in (nd.get("members") or []))
+            )
+            if not belongs or nd["kind"] != "image":
+                continue
+            bx = nd["box"]
+            area = max(0.0, (bx[2] - bx[0]) * (bx[3] - bx[1]))
+            is_bg = 1 if nid.endswith(("_bg", "_track")) else 0
+            cands.append((is_bg, area, 1 if nid == rid else 0, nid))
+        if cands:
+            cands.sort(reverse=True)
+            out.setdefault(cands[0][3], cmd_name)
+        elif rid in node_by_id:
+            out.setdefault(rid, cmd_name)
     return out
 
 
@@ -325,6 +388,7 @@ def _xaml_items(el: dict, colors: dict, dialect: str) -> list[str]:
     ifill = _hex_argb(_first_rgba(el.get("item_fill", "#1e293b@0.75"), colors))
     itxt = _hex_argb(_first_rgba(el.get("item_color", "#e2e8f0"), colors))
     isub = _hex_argb(_first_rgba(el.get("subtitle_color", "#94a3b8"), colors))
+    ibdg = _hex_argb(_first_rgba(el.get("badge_color") or colors.get("accent") or colors.get("primary") or "#38bdf8", colors))
     fsize = float(el.get("size", 13))
     orient = "Horizontal" if str(el.get("direction", "vertical")).lower() == "horizontal" else "Vertical"
     spacing_attr = f' Spacing="{gap:g}"' if dialect in ("avalonia", "winui") else ""
@@ -340,14 +404,14 @@ def _xaml_items(el: dict, colors: dict, dialect: str) -> list[str]:
         out.append(f'                    <Border Background="{ifill}" CornerRadius="6" MinHeight="{row_h:g}" Padding="10,6"{m_attr}>')
         out.append('                        <DockPanel LastChildFill="True">' if dialect in ("wpf", "avalonia") else '                        <Grid>')
         if badge and dialect in ("wpf", "avalonia"):
-            out.append(f'                            <TextBlock DockPanel.Dock="Right" Text="{_xaml_attr(badge)}" Foreground="#FF38BDF8" FontWeight="Bold" FontSize="{max(10.0, fsize * 0.85):g}" VerticalAlignment="Center" />')
+            out.append(f'                            <TextBlock DockPanel.Dock="Right" Text="{_xaml_attr(badge)}" Foreground="{ibdg}" FontWeight="Bold" FontSize="{max(10.0, fsize * 0.85):g}" VerticalAlignment="Center" />')
         out.append('                            <StackPanel VerticalAlignment="Center">')
         out.append(f'                                <TextBlock Text="{_xaml_attr(title)}" Foreground="{itxt}" FontSize="{fsize:g}" FontWeight="SemiBold" />')
         if sub:
             out.append(f'                                <TextBlock Text="{_xaml_attr(sub)}" Foreground="{isub}" FontSize="{max(10.0, fsize * 0.82):g}" />')
         out.append('                            </StackPanel>')
         if badge and dialect == "winui":
-            out.append(f'                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="{_xaml_attr(badge)}" Foreground="#FF38BDF8" FontWeight="Bold" FontSize="{max(10.0, fsize * 0.85):g}" />')
+            out.append(f'                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="{_xaml_attr(badge)}" Foreground="{ibdg}" FontWeight="Bold" FontSize="{max(10.0, fsize * 0.85):g}" />')
         out.append('                        </DockPanel>' if dialect in ("wpf", "avalonia") else '                        </Grid>')
         out.append('                    </Border>')
     out.append('                </StackPanel>')
@@ -361,7 +425,7 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
     ns = "UIForge.Views"
     ext = "axaml" if dialect == "avalonia" else "xaml"
     bg_hex = _hex_argb(_first_rgba(c.get("background"), colors, (0, 0, 0, 0)))
-    click_cmd_by_id = {rule["id"].replace("group:", ""): cmd for rule, cmd in _click_commands(c)}
+    click_cmd_by_id = _resolve_desktop_click_targets(c, nodes, _click_commands(c))
 
     if dialect == "wpf":
         xmlns = (
@@ -446,9 +510,10 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
             bkey = _pascal(el.get("bind") or _ident(node["id"]))
             ph = _xaml_attr(el.get("placeholder") or "")
             if el.get("label"):
+                lbl_c = _hex_argb(_first_rgba(el.get("label_color") or el.get("text_color") or "#cbd5e1", colors))
                 lines.append(
                     f'            <TextBlock Canvas.Left="{x0 + 2:.1f}" Canvas.Top="{y0:.1f}" '
-                    f'Text="{_xaml_attr(el["label"])}" Foreground="#FFCBD5E1" '
+                    f'Text="{_xaml_attr(el["label"])}" Foreground="{lbl_c}" '
                     f'FontSize="{max(11.0, fsize * 0.8):g}" FontWeight="SemiBold" />'
                 )
             ey = float(el.get("y", y0))
