@@ -25,11 +25,14 @@ def guide(topic: str = "index"):
     """Full reference for this server (MCP clients cut long server instructions, so the details live here).
 
     topic: "index" (list), "fills", "shader", "style", "design", "layers", "geometry", "text", "reuse",
-    "review", "animation", "export", or "all". Read the topic before using a feature for the first time.
+    "review", "animation", "export", "program", "cheatsheet" (all signatures on one page), or "all". Read the topic before using a feature for the first time.
     """
     key = str(topic or "index").strip().lower()
     if key == "all":
         return "\n\n".join(f"## {name}\n{TOPICS[name]}" for name in TOPICS if name != "index")
+    if key == "cheatsheet":
+        from .reference import CHEATSHEET
+        return CHEATSHEET
     if key not in TOPICS:
         raise ValueError(f"unknown topic '{topic}'. Topics: {', '.join(sorted(TOPICS))}, all")
     return TOPICS[key]

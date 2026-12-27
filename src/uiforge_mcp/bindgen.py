@@ -13,7 +13,7 @@ from typing import Any
 
 from .binding import _resolve_color_literal, apply_bindings, compile_expr, js_expr
 
-_FN = {"min": "Min", "max": "Max", "abs": "Abs", "round": "Round", "floor": "Floor", "ceil": "Ceil", "sqrt": "Sqrt",
+_FN = {"min": "Min", "max": "Max", "abs": "Abs", "round": "Round", "floor": "Floor", "ceil": "Ceil", "sqrt": "Sqrt", "sin": "Sin", "cos": "Cos",
        "clamp": "Clamp", "mix": "Lerp", "lerp": "Lerp", "where": "Where", "int": "Int", "float": "Float", "str": "Str",
        "pct": "Pct", "format_num": "FormatNum", "concat": "Concat", "upper": "Upper", "lower": "Lower"}
 _BIN = {ast.Add: "Add", ast.Sub: "Sub", ast.Mult: "Mul", ast.Div: "Div", ast.FloorDiv: "FloorDiv", ast.Mod: "Mod",
@@ -145,9 +145,13 @@ def supported(rule: dict, engine: str) -> bool:
 def unsupported(c: dict, nodes: list[dict], engine: str) -> list[str]:
     """Readable list of the bindings this export leaves static."""
     out = []
+    els = {e["id"]: e for e in apply_bindings(c).get("elements", [])}
     for r in rules(c, nodes):
         if not supported(r, engine):
-            why = "is baked into a picture" if r["node"] is None and SUPPORTED.get(engine_key(engine)) else (
+            el = els.get(r.get("target") or "", {})
+            style = el.get("style") if isinstance(el.get("style"), dict) else {}
+            gone = r["node"] is None and (el.get("visible") is False or float(style.get("opacity", 1) or 0) <= 0)
+            why = "keeps it hidden, so the element is missing from this export" if gone else "is baked into a picture" if r["node"] is None and SUPPORTED.get(engine_key(engine)) else (
                 "cannot change at runtime in this export")
             out.append(f"{r.get('target') or r['node']['id']}.{r['prop']} {why}")
     return out
@@ -245,6 +249,8 @@ namespace UIForge.Runtime
         public static object Floor(object a) { return Math.Floor(N(a)); }
         public static object Ceil(object a) { return Math.Ceiling(N(a)); }
         public static object Sqrt(object a) { return Math.Sqrt(Math.Max(0, N(a))); }
+        public static object Sin(object a) { return Math.Sin(N(a) * Math.PI / 180); }
+        public static object Cos(object a) { return Math.Cos(N(a) * Math.PI / 180); }
         public static object Clamp(object v, object lo, object hi) { return Math.Max(N(lo), Math.Min(N(hi), N(v))); }
         public static object Lerp(object a, object b, object t) { return N(a) + (N(b) - N(a)) * N(t); }
         public static object Int(object a) { return Math.Truncate(N(a)); }
@@ -313,6 +319,8 @@ inline V Round(const V& a, const V& d) { double p = std::pow(10.0, (int)N(d)); r
 inline V Floor(const V& a) { return std::floor(N(a)); }
 inline V Ceil(const V& a) { return std::ceil(N(a)); }
 inline V Sqrt(const V& a) { return std::sqrt(std::max(0.0, N(a))); }
+inline V Sin(const V& a) { return std::sin(N(a) * 0.017453292519943295); }
+inline V Cos(const V& a) { return std::cos(N(a) * 0.017453292519943295); }
 inline V Clamp(const V& v, const V& lo, const V& hi) { return std::max(N(lo), std::min(N(hi), N(v))); }
 inline V Lerp(const V& a, const V& b, const V& t) { return N(a) + (N(b) - N(a)) * N(t); }
 inline V Int(const V& a) { return std::trunc(N(a)); }
@@ -370,6 +378,8 @@ function E.Round(a, d) local p = 10 ^ N(d) return math.floor(N(a) * p + 0.5) / p
 function E.Floor(a) return math.floor(N(a)) end
 function E.Ceil(a) return math.ceil(N(a)) end
 function E.Sqrt(a) return math.sqrt(math.max(0, N(a))) end
+function E.Sin(a) return math.sin(math.rad(N(a))) end
+function E.Cos(a) return math.cos(math.rad(N(a))) end
 function E.Clamp(v, lo, hi) return math.max(N(lo), math.min(N(hi), N(v))) end
 function E.Lerp(a, b, t) return N(a) + (N(b) - N(a)) * N(t) end
 function E.Int(a) return (math.modf(N(a))) end

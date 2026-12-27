@@ -97,8 +97,8 @@ def _find_chromium_app_browser() -> str | None:
     candidates = [
         shutil.which("msedge"),
         shutil.which("chrome"),
+        shutil.which("google-chrome"),  # before chromium, whose plain builds often cannot start on Ubuntu 24.04
         shutil.which("chromium"),
-        shutil.which("google-chrome"),
     ]
     if sys.platform == "win32":
         candidates += [

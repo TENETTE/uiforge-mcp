@@ -22,6 +22,10 @@
 | Geliştiriciye ölçü ve token | `export_spec`, `export_theme` (css, dtcg, design.md...) |
 | Video / dotLottie / Animasyon | `export_animation(format="dotlottie" | "lottie" | "mp4" | "webm" | "spritesheet" | "json")` (`animation="all"` ile çoklu `.lottie`) |
 
+**Hangi web düzeni:** oyun ekranı için `layout="fit"` (pencereye ölçekler; çok uzun sayfa kaydırılır), site / pano için `layout="responsive"`. `shared_state=false` her yenilemede başlangıç verisine döner.
+
+**Gizli başlayan öğe:** `opacity` ya da `visible` bağıyla o an gizli olan uyarı / ikon da aktarılır, veri değişince görünür.
+
 **Canlı veri:** bağlar web, React, Godot, Unity, WPF / Avalonia / WinUI, Qt ve Roblox çıktısında çalışır; ImGui'de yazı, konum ve görünürlükle sınırlıdır, Unreal'da yoktur. Hesaplama, koşul ve zamanlayıcı kuralları web, React, Godot ve Unity UI Toolkit'te tam çalışır. Sonuçta `unsupported_bindings` ya da `unsupported_interactions` varsa kullanıcıya söyle. `uiforge:keep` ile `uiforge:end` arasına elle yazılan kod sonraki export'ta korunur. Web'de telefon düzeni için `export_web(layout="responsive")`.
 
 **Motor ayrıntıları:**

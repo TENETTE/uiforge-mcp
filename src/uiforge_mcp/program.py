@@ -16,10 +16,12 @@ MAX_DEPTH = 8
 NUMERIC_KEYS = frozenset("""
     x y width height cx cy rx ry radius inner_radius corner_radius size gap row_gap col_gap padding dx dy count cols
     rotation skew scale scale_x scale_y start_angle end_angle thickness length major_length major_width opacity
-    max_width fit_width letter_spacing item_height item_width stroke_width points origin pivot sides
+    max_width fit_width letter_spacing item_height item_width stroke_width points point_x point_y origin pivot sides
 """.split())
-_VERTICAL = frozenset({"y", "height", "cy", "ry", "dy"})
+_VERTICAL = frozenset({"y", "height", "cy", "ry", "dy", "point_y"})
+_PLACED = frozenset({"x", "y", "cx", "cy", "width", "height"})  # the layout step reads "50%" and "right" here
 _KEYWORD = re.compile(r"\s*(?:center|middle|right|bottom|end|fill|fill\s*-\s*[\d.]+|-?[\d.]+%)\s*")
+_BARE_PERCENT = re.compile(r"\s*(-?\d+(?:\.\d+)?)%\s*")
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 _NAME = re.compile(r"""('[^']*'|"[^"]*")|\$([A-Za-z][\w-]*)|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)""")
 _BRACES = re.compile(r"\{([^{}]+)\}")
@@ -132,6 +134,9 @@ def resolve(value: Any, scope: Scope, key: str | None = None, total: tuple[float
             return scope.eval(value[1:])
         if key in NUMERIC_KEYS:
             text = value.strip()
+            bare = _BARE_PERCENT.fullmatch(text)
+            if bare and total is not None and key not in _PLACED:
+                return float(bare[1]) / 100 * total[1 if key in _VERTICAL else 0]
             if not text or _is_number(text) or _KEYWORD.fullmatch(text) or re.fullmatch(r"\$[\w-]+", text):
                 return value
             text = scope.fill_braces(text)
@@ -141,8 +146,11 @@ def resolve(value: Any, scope: Scope, key: str | None = None, total: tuple[float
         return scope.fill_braces(value) if "{" in value else value
     if isinstance(value, dict):
         return {k: resolve(v, scope, k if key == "layout_size" else None) for k, v in value.items()}
+    if key == "points" and isinstance(value, list):
+        return [[resolve(v, scope, "point_y" if i else "point_x", total) for i, v in enumerate(p)] if isinstance(p, list)
+                else resolve(p, scope, key, total) for p in value]
     if isinstance(value, list):
-        nested = key if key in ("points", "origin", "pivot", "radius") else None
+        nested = key if key in ("origin", "pivot", "radius") else None
         return [resolve(v, scope, nested, total) for v in value]
     return value
 

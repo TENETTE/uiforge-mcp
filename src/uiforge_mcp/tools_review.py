@@ -131,10 +131,13 @@ def _browser() -> str:
 
 def _headless(page: Path, work: Path, width: int, height: int, *extra: str) -> subprocess.CompletedProcess:
     """Open a local page in a throw-away browser profile that cannot reach the network."""
-    return _run([_browser(), "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--hide-scrollbars",
+    res = _run([_browser(), "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--hide-scrollbars",
                  "--force-device-scale-factor=1", "--host-resolver-rules=MAP * ~NOTFOUND", "--allow-file-access-from-files",
                  f"--user-data-dir={work / 'profile'}", f"--window-size={width},{height}", "--virtual-time-budget=3000",
                  *extra, page.resolve().as_uri()], 60)
+    if res.returncode:
+        raise ValueError(f"the browser could not open the page (exit code {res.returncode}): {res.stderr.strip()[-600:]}")
+    return res
 
 
 _WPF_PROJECT = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net{v}-windows</TargetFramework>
@@ -168,7 +171,8 @@ def verify_export(canvas: str, engine: str = "web"):
         if engine == "web":
             from .server import export_web
             export_web([c["id"]], out_dir=str(work / "site"), layout="fit")
-            res = _headless(work / "site" / "index.html", work, w, h, f"--screenshot={shot}")
+            # browser windows are at least 500 px wide; a narrower page sits in the middle
+            res = _headless(work / "site" / "index.html", work, max(w, 500), h, f"--screenshot={shot}")
         else:
             dotnet = shutil.which("dotnet")
             sdks = _run([dotnet, "--list-sdks"], 30).stdout if dotnet else ""
@@ -189,7 +193,9 @@ def verify_export(canvas: str, engine: str = "web"):
         if not shot.is_file():
             raise ValueError(f"the {engine} export did not render: {(res.stderr or res.stdout)[-400:]}")
         with PILImage.open(shot) as im:
-            real = im.convert("RGB").resize(ours.size, PILImage.LANCZOS)
+            left = max(0, (im.width - w) // 2) if engine == "web" else 0
+            real = im.convert("RGB").crop((left, 0, left + w, h) if left else (0, 0, im.width, im.height))
+            real = real.resize(ours.size, PILImage.LANCZOS)
         report, sheet = _difference(ours, real, unit)
     info = {"canvas": c["id"], "engine": engine, "built": True,
             **{k: report[k] for k in ("difference", "largest_differences")}}

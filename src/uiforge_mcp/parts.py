@@ -4,6 +4,7 @@ every exporter already knows how to write it."""
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from .components import _skin, _theme_font, _tok, _with_alpha
@@ -12,6 +13,8 @@ from .render import TextLayout, resolve_style
 from .store import slugify
 
 SERIES = ("$primary", "$accent", "$success", "$danger", "$muted")
+# "₺62.480", "%8,4", "+12", "1.5 kg": text that reads as a number and belongs on the right of its column
+_NUMBER = re.compile(r"\s*[^\w\s]*\s*\d[\d.,\s]*\s*(?:[^\w\s]+|[A-Za-z]{1,3})?\s*")
 _SPAN_KEYS = {"text", "icon", "color", "size", "weight", "font", "italic", "decoration", "features", "letter_spacing"}
 
 
@@ -135,7 +138,11 @@ def chart(st, args: dict, base: str, style_preset: str) -> list[dict]:
     if kind == "donut":
         values = [max(0.0, v) for v in series[0]["values"]]
         total = sum(values) or 1.0
-        rad = min(h, w) / 2
+        keys = [f"{label}  {v / total * 100:.0f}%" for label, v in zip(labels, values)]
+        side = max((_measure(st, {"text": k, "size": 13, "font": font}).lines[0][1] / 4.0 for k in keys), default=-38.0) + 38
+        rad = min(h, w - side) / 2
+        below = rad < min(h, w) * 0.3  # too narrow for a legend beside the ring
+        rad = min(h, w) / 2 if below else rad
         cx, cy, thick, at = x + rad, y + rad, rad * 0.34, -90.0
         for i, v in enumerate(values):
             sweep = v / total * 360
@@ -145,15 +152,19 @@ def chart(st, args: dict, base: str, style_preset: str) -> list[dict]:
                     thickness=thick, cap="butt", style={"fill": palette[i % len(palette)] if i < len(palette) else _with_alpha(palette[i % len(palette)], 0.5)})
             at += sweep
         if args.get("title"):
-            add("text", "title", text=str(args["title"]), x=cx, y=cy, anchor="center", size=max(14, rad * 0.3), weight=700, font=font,
-                color=text, fit_width=(rad - thick) * 1.7)
-        for i, label in enumerate(labels[:len(values)]):
-            ly = y + rad - (min(len(labels), len(values)) - 1) * 12 + i * 24
-            add("ellipse", f"key{i}", cx=x + rad * 2 + 24, cy=ly, rx=5, ry=5, style={"fill": palette[i % len(palette)]})
-            add("text", f"label{i}", text=f"{label}  {values[i] / total * 100:.0f}%", x=x + rad * 2 + 38, y=ly, anchor="middle-left", size=13,
+            add("text", "title", text=str(args["title"]), x=cx, y=cy, anchor="center", size=max(13, min(24, rad * 0.2)), weight=700, font=font,
+                color=text, fit_width=(rad - thick) * 1.6)
+        lx = x if below else x + rad * 2 + 19
+        for i, key in enumerate(keys):
+            ly = y + rad * 2 + 24 + i * 24 if below else y + rad - (len(keys) - 1) * 12 + i * 24
+            add("ellipse", f"key{i}", cx=lx + 5, cy=ly, rx=5, ry=5, style={"fill": palette[i % len(palette)]})
+            add("text", f"label{i}", text=key, x=lx + 19, y=ly, anchor="middle-left", size=13,
                 font=font, color=text)
         return out
 
+    if args.get("title"):
+        add("text", "title", text=str(args["title"]), x=x, y=y, anchor="top-left", size=16, weight=700, font=font, color=text, fit_width=w)
+        y, h = y + 30, h - 30
     every = [v for s in series for v in s["values"]]
     lo, hi = min(every), max(every)
     if kind == "spark":
@@ -240,16 +251,29 @@ def table(st, args: dict, base: str, style_preset: str) -> list[dict]:
             "radius": (st.theme.get("numbers") or {}).get("radius-md", 10),
             "style": _skin(st.theme, "table", "panel") or {"fill": "#0f172a", "stroke": {"color": "#ffffff@0.14", "width": 1}}}]
 
+    def values(row: Any) -> list:
+        return [row.get(c.get("key") or c.get("title"), "") for c in cols] if isinstance(row, dict) else list(row)
+
+    def numeral(v: Any) -> bool:
+        v = v.get("text") if isinstance(v, dict) else v
+        return isinstance(v, (int, float)) and not isinstance(v, bool) or bool(_NUMBER.fullmatch(str(v)))
+
+    filled = [[v for r in rows if i < len(values(r)) and (v := values(r)[i]) not in ("", None, "-", "–")] for i in range(len(cols))]
+    numeric = [bool(vs) and all(map(numeral, vs)) for vs in filled]
+
     def cell(name: str, value: Any, i: int, cy: float, header: bool) -> None:
         c = cols[i]
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
-        align = c.get("align") or ("right" if any(isinstance(r[i], (int, float)) for r in rows if i < len(r)) else "left")
+        own = value if isinstance(value, dict) else {}
+        value = own.get("text", "") if own else value
+        align = c.get("align") or ("right" if numeric[i] else "left")
         pad = 14.0
         tx = {"left": edges[i] + pad, "right": edges[i + 1] - pad, "center": (edges[i] + edges[i + 1]) / 2}[align]
         out.append({"type": "text", "id": name, **common, "text": _short(value) if number and abs(value) >= 1e6 else str(value),
                     "x": round(tx, 2), "y": round(cy, 2), "anchor": {"left": "middle-left", "right": "middle-right", "center": "center"}[align],
-                    "size": 12 if header else 14, "weight": 600 if header or i == 0 else 400, "font": font, "color": muted if header else text,
-                    "fit_width": edges[i + 1] - edges[i] - pad * 2, "min_size": 10, **({"features": ["tnum"]} if number else {})})
+                    "size": 12 if header else 14, "weight": own.get("weight") or (600 if header or i == 0 else 400), "font": font,
+                    "color": own.get("color") or (muted if header else text),
+                    "fit_width": edges[i + 1] - edges[i] - pad * 2, "min_size": 10, "fit_group": f"{base}_{'head' if header else 'cells'}", **({"features": ["tnum"]} if numeric[i] and not header else {})})
 
     for i, c in enumerate(cols):
         cell(f"{base}_h{i}", c.get("title") or "", i, y + head / 2, True)
@@ -257,7 +281,7 @@ def table(st, args: dict, base: str, style_preset: str) -> list[dict]:
         top = y + head + rh * r
         out.append({"type": "line", "id": f"{base}_rule{r}", **common, "points": [[x + 1, top], [x + w - 1, top]], "width": 1,
                     "color": _with_alpha(text, 0.10), "_decor": True})
-        cells = [row.get(c.get("key") or c.get("title"), "") for c in cols] if isinstance(row, dict) else list(row)
+        cells = values(row)
         if r == args.get("selected"):
             out.append({"type": "rect", "id": f"{base}_sel", **common, "x": x + 1, "y": top, "width": w - 2, "height": rh, "_decor": True,
                         "style": {"fill": _with_alpha(_tok(tc, "primary", "#38bdf8"), 0.16)}})

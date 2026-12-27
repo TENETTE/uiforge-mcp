@@ -2253,7 +2253,9 @@ def _add_parts(st: Store, c: dict, op: str, args: dict) -> dict:
     base = slugify(args["id"], name) if args.get("id") else _free_id(c, name)
     sp = str(profiles.resolve_profile(st.theme, c).get("style_base") or "minimal")
     ids, warnings = [], []
-    for item in build(st, args, base, sp):
+    items = build(st, args, base, sp)
+    items[0]["_part"] = {"op": op, "args": {k: v for k, v in args.items() if v is not None}}  # lets reflow draw it again
+    for item in items:
         etype = item.pop("type")
         el, w = st.add_element(c, etype, _prepare(etype, item), checkpoint=False)
         ids.append(el["id"])
@@ -2292,11 +2294,13 @@ def add_rich_text(canvas: str, x: float, y: float, spans: list[dict], size: floa
 def add_chart(canvas: str, x: float, y: float, data: list, kind: str = "line", width: float = 360, height: float = 200,
               labels: list[str] | None = None, title: str | None = None, id: str | None = None,
               group: str | None = None, layer: str | None = None):
-    """Draw a chart in the theme's colours from real numbers: axis steps, grid, labels and legend are computed.
+    """Draw a chart from real numbers: data [12, 18, 9] or [{"name": "2026", "values": [..], "color": "$accent"}], labels ["Mon", ..], one per value.
+
+    Axis steps, grid, labels and legend are computed; colours come from the theme.
 
     kind: "line" | "area" | "bar" | "donut" | "spark" (tiny trend line without axes).
     data: [12, 18, 9] or several series [{"name": "2026", "values": [..], "color": "$accent"}, ...].
-    labels: one per value (x axis, or donut legend). title: text in the middle of a donut.
+    labels: one per value (x axis, or donut legend). title: heading above the chart; in a donut the text in its middle.
     """
     st = store()
     c = st.get(canvas)
@@ -2310,7 +2314,9 @@ def add_chart(canvas: str, x: float, y: float, data: list, kind: str = "line", w
 def add_table(canvas: str, x: float, y: float, columns: list, rows: list, width: float = 480, row_height: float = 40,
               header_height: float = 36, selected: int | None = None, id: str | None = None,
               group: str | None = None, layer: str | None = None):
-    """Draw a data table: header, row rules, number columns right-aligned with equal digit widths.
+    """Draw a table: columns ["Name", {"title": "Score", "align": "right", "width": 80}], rows [["Ada", "$12"], ..]; a cell may be {"text", "color", "weight"}.
+
+    Columns of numbers ("684", "$1,200", "%8") are right-aligned with equal digit widths unless align says otherwise.
 
     columns: ["Player", {"title": "Score", "key": "score", "width": 90, "align": "right"}].
     rows: lists in column order, or objects read by each column's key (or title). selected highlights one row.
@@ -2522,6 +2528,7 @@ def _add_stat_card_op(st: Store, c: dict, args: dict) -> dict:
     )
     ids: list[str] = []
     warnings: list[str] = []
+    built["specs"][0].update({k: args[k] for k in ("radius", "corner") if args.get(k) is not None})
     for raw in built["specs"]:
         item = dict(raw)
         etype = item.pop("type")
@@ -2979,7 +2986,8 @@ def add_tabs(canvas: str, x: float, y: float, items: list[dict | str], width: fl
 def add_stat_card(canvas: str, x: float, y: float, label: str = "METRIC", value: str = "100",
                   subvalue: str | None = None, icon: str | None = None, accent: str | None = None,
                   badge: str | None = None, width: float | None = None, height: float | None = None,
-                  compact: bool = False, id: str | None = None, group: str | None = None, layer: str | None = None):
+                  compact: bool = False, id: str | None = None, group: str | None = None, layer: str | None = None,
+                  radius: float | None = None, corner: str | None = None):
     """Build a telemetry KPI stat card or an auto-sized hug badge pill (compact=true) in ONE call."""
     st = store()
     c = st.get(canvas)
@@ -2987,6 +2995,7 @@ def add_stat_card(canvas: str, x: float, y: float, label: str = "METRIC", value:
         res = _add_stat_card_op(st, c, dict(
             x=x, y=y, label=label, value=value, subvalue=subvalue, icon=icon, accent=accent,
             badge=badge, width=width, height=height, compact=compact, id=id, group=group, layer=layer,
+            radius=radius, corner=corner,
         ))
     return {"canvas": c["id"], **res}
 
@@ -3221,6 +3230,7 @@ def _run_program(c: dict, ops: list, scope, execute, total: tuple[float, float],
             op_args.pop("op")
             res = execute(op, op_args)
             results.append(res)
+            warnings += _shape_slips(op, raw)
             if isinstance(res, dict):
                 box = res.get("bbox_xywh") or res.get("bbox")
                 scope.prev = list(box) if box else scope.prev
@@ -3255,6 +3265,32 @@ def _unknown_args_of(op: str, op_args: dict) -> list[str]:
     if op in _BATCH_ADD:
         known |= ELEMENT_KEYS
     return unknown_keys(op_args, known)
+
+
+# Geometry one shape reads and another silently drops: {(op, wrong name): what to use}. "" = nothing similar.
+_SHAPE_KEYS = frozenset("""width height radius rx ry size thickness closed cap points cx cy start_angle end_angle dash corner
+    sides inner_radius cap_size start_cap end_cap taper align text d label smoothing corner_radius stroke""".split())
+_SHAPE_ALSO = {"add_rect": {"smoothing"}, "add_arc": {"start_cap", "end_cap", "cap_size"}, "add_polygon": {"corner_radius"},
+               "add_text": {"align"}, "add_line": {"join"}}
+_SHAPE_INSTEAD = {("add_arc", "width"): "thickness", ("add_arc", "size"): "radius", ("add_arc", "stroke"): "color and thickness",
+                  ("add_line", "thickness"): "width", ("add_line", "size"): "width", ("add_line", "stroke"): "color and width",
+                  ("add_ellipse", "width"): "rx", ("add_ellipse", "height"): "ry", ("add_ellipse", "radius"): "rx and ry",
+                  ("add_ellipse", "size"): "rx and ry", ("add_text", "width"): "max_width", ("add_path", "size"): "scale",
+                  ("add_text", "label"): "text"}
+
+
+def _shape_slips(op: str, raw: dict) -> list[str]:
+    """Arguments of a plain shape that belong to another shape, with the right name."""
+    if op not in ("add_rect", "add_ellipse", "add_line", "add_polygon", "add_arc", "add_path", "add_text"):
+        return []
+    reads = set(inspect.signature(_ALL_TOOLS[op]["fn"]).parameters) | _SHAPE_ALSO.get(op, set())
+    if raw.get("in") or raw.get("in_box"):
+        reads |= {"width", "height"}
+    wrong = [k for k in raw if k in _SHAPE_KEYS and k not in reads]
+    if not wrong:
+        return []
+    said = [f"{k} (use {_SHAPE_INSTEAD[op, k]})" if (op, k) in _SHAPE_INSTEAD else k for k in wrong]
+    return [f"{raw.get('id') or op}: {op} ignored {', '.join(said)}"]
 
 
 def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict[str, list[float]],
@@ -3472,7 +3508,7 @@ def _explain(st: Store, c: dict, operations: list) -> dict:
 
 @tool
 def define(kind: str, name: str, spec: dict | None = None, folder: str | None = None):
-    """Make your own building block for this project; it then works like a built-in one.
+    """Make your own component, frame, style or icon, e.g. define("component", "card", {"params": {"title": "A"}, "build": [batch ops]}). All formats: guide("program").
 
     kind "component": spec {"params": {"w": 320, "title": "Quest"}, "build": [batch operations]}. The build is placed
       inside the box x / y / width / height of each use, so "50%", "fill", "right" and "100% - 40" follow its size;

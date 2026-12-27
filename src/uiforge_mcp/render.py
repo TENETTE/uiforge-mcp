@@ -916,7 +916,8 @@ class TextLayout:
         self.list_style = str(el.get("list") or "none").lower()
         if self.list_style not in ("none", "bullet", "number"):
             raise ValueError("list must be 'bullet', 'number' or 'none'")
-        self._shaped = bool(self.path) and (bool(self.features) or bool(self.axes) or shaping.needs_shaping(
+        self._shaped = bool(self.path) and (bool(self.features) or bool(self.axes) or shaping.own_i(
+            self.path, self.lang, text) or shaping.needs_shaping(
             text, shaping._face(self.path)[1].__contains__))
         if self.features and self.path:
             missing = shaping.unsupported_features(self.path, self.features)
@@ -1697,6 +1698,7 @@ class Renderer:
         if state:
             canvas = apply_state(canvas, state)
         self.canvas = canvas
+        self._has_turkish: bool | None = None
         self.lookup = lookup
         self.depth = depth
         self.theme = theme
@@ -1808,7 +1810,14 @@ class Renderer:
     def text_lang(self, el: dict) -> str | None:
         """Language tag for shaping: the element's own, else the render language, else the canvas'."""
         lang = self.language if self.language and not str(self.language).startswith("pseudo") else None
-        return el.get("lang") or lang or self.canvas.get("language")
+        return el.get("lang") or lang or self.canvas.get("language") or self._turkish(el)
+
+    def _turkish(self, el: dict) -> str | None:
+        """Turkish recognised by its letters, so fonts with small capitals (Cinzel) keep the dot of the i."""
+        if self._has_turkish is None:
+            self._has_turkish = any(ch in str(e.get("text") or "") for e in self.canvas.get("elements", []) for ch in "ğĞşŞıİ")
+        text = str(el.get("text") or "")
+        return "tr" if self._has_turkish and "i" in text and all(ord(ch) < 0x2E80 for ch in text) else None
 
     def glyph_problems(self) -> dict[str, str]:
         """{element id: characters no font can draw} for every text element (exports refuse these)."""
@@ -2435,6 +2444,8 @@ class Renderer:
 
         fill_spec = st.get("fill", "#ffffff" if (not strokes or t in LINE_TYPES or t == "text") else None)
         has_fill = color_layer is not None or not _is_none(fill_spec)
+        if has_fill and isinstance(fill_spec, str) and drawn and color_layer is None and parse_color(fill_spec, self.colors)[3] == 0:
+            has_fill = False  # "#00000000" is an outline too: a glow must not flood its inside
         if not has_fill and not drawn:
             return None
         sil = shape if has_fill else Image.new("L", (w, h), 0)

@@ -77,6 +77,13 @@ def _component(kind: str, spec: dict) -> dict:
     return out
 
 
+_EXAMPLES = {
+    "component": '{"params": {"title": "A"}, "build": [{"op": "add_rect", "x": 0, "y": 0, "width": "100%", "height": "100%"}]}',
+    "frame": '{"build": [...batch operations], "inner": [16, 40, 16, 16]}',
+    "style": '{"base": "minimal", "colors": {"primary": "#8a4b2a"}, "styles": {"button": {"fill": "$primary"}}}',
+    "icon": '{"d": "M4 12h16", "mode": "stroke"}'}
+
+
 def define(store, kind: str, name: str, spec: dict | None) -> dict:
     """Save (or with spec=None remove) one definition and return a short summary."""
     key = section(kind)
@@ -88,6 +95,8 @@ def define(store, kind: str, name: str, spec: dict | None) -> dict:
         return {"removed": ident, "kind": kind}
     if not isinstance(spec, dict):
         raise ValueError("spec must be an object")
+    if not spec:
+        raise ValueError(f'spec is empty. Example: {_EXAMPLES.get(kind, "")} - without spec the definition is removed')
     if kind in ("component", "frame") and ident.startswith("add_"):
         raise ValueError("a component name must not start with add_")
     if kind == "icon" and ident in ICON_NAMES:

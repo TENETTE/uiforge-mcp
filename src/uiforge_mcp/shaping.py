@@ -82,6 +82,27 @@ def needs_shaping(text: str, covered) -> bool:
     return any(not ch.isspace() and (not _simple(ord(ch)) or not covered(ord(ch))) for ch in text)
 
 
+@lru_cache(maxsize=256)
+def _localized_i(path: str, lang: str) -> bool:
+    font = hb.Font(_face(path)[0])
+
+    def glyph(tag: str | None) -> int:
+        buf = hb.Buffer()
+        buf.add_str("i")
+        buf.guess_segment_properties()
+        if tag:
+            buf.language = tag
+        hb.shape(font, buf, {})
+        return buf.glyph_infos[0].codepoint
+
+    return glyph(lang) != glyph(None)
+
+
+def own_i(path: str, lang: str | None, text: str) -> bool:
+    """Does this font draw the "i" of this language differently (dotted small capital in Turkish)?"""
+    return lang in ("tr", "az", "kk", "tt", "crh") and "i" in text and _localized_i(path, lang)
+
+
 def guess_lang(text: str, lang: str | None) -> tuple[str | None, str | None]:
     """(language to shape with, warning). Han without a language tag is ambiguous (JP vs SC vs TC)."""
     lang = norm_lang(lang)

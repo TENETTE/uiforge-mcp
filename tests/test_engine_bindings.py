@@ -95,7 +95,7 @@ def test_imgui_floats_are_valid_cpp(hud):
     assert not re.search(r"(?<![\w.])\d+f\b", code)
 
 
-CASES = ["a + b", "a / z", "a // 2", "b % 4", "not t", "a < b or t", "1 < a < 10", "where(a > 5, 'x', 'y')", "clamp(b)",
+CASES = ["a + b", "sin(30) * 2", "round(cos(a * 8), 4)", "a / z", "a // 2", "b % 4", "not t", "a < b or t", "1 < a < 10", "where(a > 5, 'x', 'y')", "clamp(b)",
          "round(2.345, 2)", "pct(a, 30)", "format_num(1234567.891, 2)", "concat(n, ' ', a)", "min(a, b, 1)", "n == 'Ada'"]
 
 

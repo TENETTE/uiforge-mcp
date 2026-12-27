@@ -336,7 +336,9 @@ def resolve_profile(theme: dict | None, canvas: dict | None = None) -> dict[str,
     q_cfg = dict(QUALITY_LEVELS[q_name])
     q_cfg["quality"] = q_name
     q_cfg["style_preset"] = style_name
-    q_cfg["style_base"] = style_name
+    # a theme with its own surfaces and no preset is plain: no sci-fi corners or mono digits on top of it
+    own = any(k in ((theme or {}).get("styles") or {}) for k in ("panel", "card", "button"))
+    q_cfg["style_base"] = style_name or ("minimal" if own else None)
     if style_name and preset:
         q_cfg["studio"] = preset["studio"]
         q_cfg["frame_preset"] = preset["frame_preset"]

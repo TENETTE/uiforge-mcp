@@ -44,16 +44,22 @@ The drawing language of batch - nothing here is a fixed preset, build what the d
   "when":"i % 2 == 0" on any op. Limit: 5000 operations.
 Numbers accept expressions: "panel.right + 12", "prev.bottom + 8", "canvas.cx - 60", "50% - g", "$space-md * 2".
   <name>.left right top bottom cx cy width height - of an element id, a composite / group id, a frame (frame.inner.left)
-  or prev (what the last op drew). Use ids with _ instead of -. % refers to "in", else the canvas.
+  or prev (what the last op drew). Use ids with _ instead of -. % refers to "in", else the canvas
+  (across its width; down its height for y, height, cy, ry and the y of points); "50%" alone works for every number.
   Any other value takes "=": "blur":"=g/2", "fill":"=where(i == sel, '$primary', '$surface')".
   "{expr}" fills ids and texts from variables; {hp}-style live data placeholders stay as they are.
-  Functions: min max abs round floor ceil sqrt clamp lerp where int str pct format_num concat upper lower.
+  Functions: min max abs round floor ceil sqrt clamp lerp where int str pct format_num concat upper lower,
+  and sin cos in DEGREES (0 = right, clockwise): ring of 8 -> "cx":"400 + cos(i*45 - 90)*160", "cy":"300 + sin(i*45 - 90)*160".
 Several canvases: any op may carry "canvas"; create_canvas, set_theme, define, scatter, path_ops, update_canvas work too.
 Your own parts: define("component", "quest_card", {"params":{"title":"Quest","tone":"$primary"}, "build":[ops]}) then
   {"op":"quest_card","id":"q1","x":20,"y":20,"width":320,"height":96,"title":"Lost sword"}. The build is laid out inside that
   box, so it re-flows at any size; its ids are private (q1_title outside). define kinds: component, frame, style, icon.
 Open a built-in part: batch(ops, explain=true) returns the plain operations behind it - change them and define() the result.
 add_element {"type": ..} stores any raw element. get_library lists your parts; copy_library brings them from another project.
+Other kinds: define("frame", name, {"build":[ops], "inner":[left,top,right,bottom]}) -> add_frame(preset=name);
+  define("style", name, {"base":"minimal", "colors":{..}, "numbers":{"radius-md":14}, "styles":{"button":{..},"panel":{..}}, "corner":"round"})
+  -> set_theme(style_preset=name); define("icon", name, {"d":"M4 12h16","mode":"stroke"}) or {"svg": markup or file} on 24 x 24.
+  define(kind, name) without a spec removes it.
 Mistakes: unknown names come back under "warnings" / "ignored_arguments" with the likely spelling; keep own data in "meta".
 """,
     "shader": """\
@@ -175,7 +181,11 @@ any export with language=...; "pseudo", "pseudo-long", "pseudo-rtl" stress-test 
 measure_text gives the real size before you place text; exports refuse text no font can draw.
 Mixed styles: add_rich_text(spans=[{"text":"Damage "},{"text":"+42","weight":700,"color":"$success"},{"icon":"sword"}]) sets
   words and icons on one baseline and wraps at max_width. Equal texts: "fit_group":"rows" gives them one common size.
-Data: add_chart (line, area, bar, donut, spark) and add_table compute axes, labels and alignment from real numbers.
+Data: add_chart(kind line | area | bar | donut | spark, data [12, 18] or [{"name":"2026","values":[..],"color":"$accent"}],
+  labels one per value, title) and add_table(columns ["Name", {"title":"Score","key":"score","width":90,"align":"right"}],
+  rows as lists or objects; a cell may be {"text":"%96","color":"$danger","weight":700}) compute axes, labels and alignment.
+  Both, and add_rich_text, are drawn again (not stretched) by resize_canvas(reflow=true).
+Fonts with small capitals (Cinzel): Turkish "i" keeps its dot when the canvas has Turkish letters, or with "lang":"tr".
 """,
     "reuse": """\
 Reuse and import: add_instance places another canvas as a live component (edit once, every copy follows);
@@ -222,6 +232,7 @@ Interactions & Data Binding:
 export_animation "mp4" / "webm" writes video (needs ffmpeg); repeat plays a loop several times.
 Springs with your own feel: ease {"spring":{"stiffness":180,"damping":12,"mass":1}} (lower damping swings longer).
 Shape morphing: keyframe "d" of a path between two SVG paths (menu -> cross, play -> pause).
+Whole parts: set_interaction(id="play") with the id of add_button (a group) makes all of it clickable, label included.
 Logic: set_interaction data {"hp":"=max(hp - 10, 0)"} calculates, when="gold >= 50" is a condition, triggers "timer:2" and
   "change:hp" react to time and data. All of it runs in web, React, Godot and Unity UI Toolkit; other engines keep a part of it.
   Exports name what stays static under "unsupported_bindings" and "unsupported_interactions".
@@ -346,6 +357,8 @@ CHEATSHEET = """\
 
 ## 6. QA & Exports
 - Phone version: `resize_canvas(canvas, 390, reflow=True)` on a duplicate; `export_web(layout="responsive")` ships both layouts.
+- Which web layout: `"fit"` scales one game screen to the window (pages taller than 2.2 x their width scroll instead); `"responsive"` for sites and dashboards. `shared_state=False` starts from the default data on every reload.
+- Elements a binding hides at export time are still exported and appear when the data changes.
 - Hand-written code between `uiforge:keep` and `uiforge:end` survives the next `export_screen`.
 - `qa_screen(canvas, test_data={...}, simulate="deuteranopia", check_pseudo_long=True)` -> 1-call full visual + WCAG + pseudo-long QA sheet!
 - `export_project(canvases, engine="godot"|"unity"|"unity-ugui"|"unreal"|"roblox"|"web"|"react"|"wpf"|"avalonia"|"winui"|"qt-qml"|"imgui", out_dir, single_file=False, scaffold=False)` -> multi-screen project with deduplicated shared `fonts/`, `tokens/` & router (`UIManager.gd` with auto-attached `*_controller.gd` scripts / `UiScreenRouter.cs` / runnable Tailwind v4 Vite `App.tsx`)!

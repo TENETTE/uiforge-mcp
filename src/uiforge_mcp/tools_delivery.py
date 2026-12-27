@@ -15,7 +15,7 @@ from typing import Any
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
-from . import bindgen
+from . import bindgen, binding
 from . import export as ex
 from . import shaping
 from .colors import parse_color, to_hex
@@ -578,6 +578,9 @@ def set_interaction(canvas: str, id: str, trigger: str, action: str, animation: 
             c.pop("interactions", None)
         st.save_canvas(c)
         return {"canvas": c["id"], "interactions": rows}
+    if id != "canvas" and not id.startswith("group:") and not any(e["id"] == id for e in c["elements"]) and any(
+            e.get("group") == id for e in c["elements"]):
+        id = f"group:{id}"  # add_button(id="play") makes the group "play"
     if id != "canvas":
         if id.startswith("group:"):
             if not any(e.get("group") == id[6:] for e in c["elements"]):
@@ -2537,6 +2540,7 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
     scale = max(0.5, min(4.0, float(scale)))
     base = slugify(name or c["id"], "screen")
     folder = _out_dir(out_dir, f"screens/{base}")
+    c = binding.awake(c, bindgen.SUPPORTED[bindgen.engine_key(engine)])
     nodes, warnings = _pieces(c, scale, bake_text, language, allow_color_rect=(engine == "godot"))
     colors = st.renderer(c).colors
     kept = _kept_regions(folder)

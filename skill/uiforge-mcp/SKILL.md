@@ -7,7 +7,7 @@ description: uiforge-mcp server'ı ile oyun, masaüstü, mobil ve web arayüzü 
 
 `uiforge-mcp` görsel üreten bir difüzyon modeli değildir: her piksel senin çağırdığın deterministik vektör şekil, yazı, PBR materyal, widget ve keyframe'lerden çizilir. Kalite, baştan doğru **kalite seviyesi + stil profili** seçmene, `batch` ile temiz kurmana ve `preview` + `review_canvas` ile gerçekten bakıp düzeltmene bağlıdır.
 
-Tool'lar listede yoksa (`create_canvas`, `preview` görünmüyorsa) server bağlı değildir: kullanıcıya `uiforge-mcp setup <istemci> --write` ile bağlamasını söyle, çizmiş gibi davranma. İlk turda **25 ayrı şema okumak yerine** tek çağrıda `uiforge://cheatsheet` kaynağını oku (tüm parametre imzaları, widget boşlukları, `batch` `in`/`add_stack` yerleşimi ve export kuralları orada); malzeme seçerken `uiforge://materials` içindeki `text_safe` ve `finish` alanlarına bak. Detay için `guide(topic)` oku (`fills`, `shader`, `style`, `design`, `layers`, `geometry`, `text`, `reuse`, `review`, `animation`, `export`).
+Tool'lar listede yoksa (`create_canvas`, `preview` görünmüyorsa) server bağlı değildir: kullanıcıya `uiforge-mcp setup <istemci> --write` ile bağlamasını söyle, çizmiş gibi davranma. İlk turda **25 ayrı şema okumak yerine** tek çağrıda `uiforge://cheatsheet` kaynağını oku (istemcin kaynak okuyamıyorsa `guide("cheatsheet")`) (tüm parametre imzaları, widget boşlukları, `batch` `in`/`add_stack` yerleşimi ve export kuralları orada); malzeme seçerken `uiforge://materials` içindeki `text_safe` ve `finish` alanlarına bak. Detay için `guide(topic)` oku (`fills`, `shader`, `style`, `design`, `layers`, `geometry`, `text`, `reuse`, `review`, `animation`, `export`).
 
 ## 0. Doğru projede çalış
 
@@ -27,6 +27,7 @@ Listede olmayan bir görünüm gerekiyorsa en yakın hazır parçaya razı olma,
 - **Hazır parçayı aç:** `batch(..., explain=true)` onu oluşturan sade işlemleri döndürür; değiştir, `define` ile kendi parçan yap.
 - **Bütün parçaları birden değiştir:** butonlar temanın `button` stilini, slot / kart / ikincil butonlar `panel` stilini (varsa `slot`, `card`, `tab`) izler. Görünümü parça parça değil bu stillerden kur.
 - **Uyarıları oku:** yanlış yazılan ad artık `warnings` / `ignored_arguments` içinde doğru yazımıyla döner; o özellik uygulanmamıştır, düzelt.
+- **Tema projeye aittir:** aynı projede açık bir pano ile koyu bir HUD çiziyorsan ikinci temayı `set_theme` ile değiştirme (ilk ekran da değişir); `modes` ile iki mod tanımlayıp canvas başına `update_canvas(mode=...)` seç ya da ayrı proje kullan.
 - Bu belgedeki sayılar ve "en fazla" kuralları iyi varsayılanlardır. Kullanıcı ya da tasarım fikri gerektiriyorsa bilerek boz ve nedenini bir cümleyle söyle; `review_canvas(ignore=["contrast:filigran"])` o tercihi bir daha önüne getirmez.
 
 ## 1. Kalite ve Stil Seçimi (İlk Karar)

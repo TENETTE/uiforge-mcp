@@ -16,10 +16,11 @@
 - **Veri ve canlı bağlama:** yazıda `{yer_tutucu}` ve dinamik özellikler için `set_binding(canvas, data={"hp": 75, "max_hp": 100}, target="hp_bar", property="width", expr="clamp(hp / max_hp, 0, 1) * 240")`. Farklı değerleri `preview(canvas, data={"hp": 15})` ile dene; Web/React ve motor controller'larına otomatik aktarılır. Şablondan onlarca kart üretmek için `generate_from_template(template, rows)`. Dil tabloları `set_strings`; her çıktı `language` alır.
 - **Canlı izleme:** Kullanıcı çizimi tarayıcıda canlı görmek isterse `live_preview("start")` yerel (`127.0.0.1`) otomatik yenilenen önizleme stüdyosu açar.
 
-- **Grafik ve tablo:** `add_chart(kind="line" | "area" | "bar" | "donut" | "spark")` ve `add_table` ekseni, etiketi ve sağa hizalı sayıları gerçek veriden hesaplar; veri uydurma.
+- **Grafik ve tablo:** `add_chart(kind="line" | "area" | "bar" | "donut" | "spark")` ve `add_table` ekseni, etiketi ve hizayı gerçek veriden hesaplar; veri uydurma. `data`: `[12, 18]` ya da `[{"name": "2026", "values": [..], "color": "$accent"}]`, `labels`: değer başına bir tane, `title`: üst başlık (donut'ta ortadaki yazı). Tabloda `columns`: `["Şube", {"title": "Ciro", "align": "right", "width": 90}]`, hücre: `"₺62.480"` ya da `{"text": "%96", "color": "$danger"}`; "₺62.480" gibi sayı sütunları kendiliğinden sağa yaslanır.
+- **Dairesel yerleşim:** `sin` / `cos` **derece** alır (0 = sağ, saat yönü): `{"op":"repeat","count":8,"as":"i","do":[{"op":"add_ellipse","cx":"400 + cos(i*45 - 90)*160","cy":"300 + sin(i*45 - 90)*160","rx":20,"ry":20}]}`.
 - **Canlı liste:** `add_scroll(bind="canta")` satırları `set_binding(data={"canta": [...]})` içinden alır; web'de veri değişince liste yenilenir.
 - **İç içe grup:** `group: "panel/baslik"` hem kendi başına hem `panel` ile birlikte seçilir; `transform_elements(group="panel", scale=..., rotate=...)` hepsini tek parça büyütür / döndürür.
-- **Telefon sürümü:** `duplicate_canvas` + `resize_canvas(kopya, 390, reflow=true)` satırları alta sarar, geniş parçaları doldurur.
+- **Telefon sürümü:** `duplicate_canvas` + `resize_canvas(kopya, 390, reflow=true)` satırları alta sarar, geniş parçaları doldurur; `add_chart`, `add_table` ve `add_rich_text` yeni genişliğe göre yeniden çizilir. Çizgi ve yazıları tek tek elle dizilmiş grafik / tablo yeniden çizilemez, telefon için bu üç aracı kullan. Sonucu `preview` ile kontrol et.
 - **Var olan sayfa:** `import_html(dosya.html, canvas)` tarayıcının hesapladığı yerleşimi düzenlenebilir canvasa çevirir.
 
 ## Şekil gereçleri

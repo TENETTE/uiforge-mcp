@@ -52,7 +52,7 @@ class _Doc:
 
     def uid(self, prefix: str) -> str:
         self._n += 1
-        return f"{prefix}{self._n}"
+        return f"uf-{prefix}{self._n}"  # never the id of an element on the same page
 
 
 def _paint(doc: _Doc, spec: Any, box, colors: dict) -> tuple[str, float] | None:

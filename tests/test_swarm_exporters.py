@@ -602,7 +602,7 @@ def test_svg_export_progressive_blur_tokens_vector_bg_and_svg_import_fixes(ws, t
     assert "flip_txt" in res["embedded_as_image"]
     # Vector linearGradient background instead of full-canvas raster!
     assert "background" not in res["embedded_as_image"]
-    assert '<rect id="background"' in svg_txt and "url(#g" in svg_txt
+    assert '<rect id="background"' in svg_txt and "url(#uf-g" in svg_txt
 
     # SVG import: currentColor inherits <g color>, quoted url('#g'), whitespace % offset, radial cx/cy/r, nested viewBox
     markup = '''

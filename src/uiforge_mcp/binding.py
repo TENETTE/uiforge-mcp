@@ -155,6 +155,8 @@ FUNCS: dict[str, Any] = {
     "floor": math.floor,
     "ceil": math.ceil,
     "sqrt": lambda x: math.sqrt(max(0.0, float(x))) if math.isfinite(float(x)) else 0.0,
+    "sin": lambda deg: math.sin(math.radians(float(deg))),
+    "cos": lambda deg: math.cos(math.radians(float(deg))),
     "clamp": _safe_clamp,
     "mix": lambda a, b, t: float(a) + (float(b) - float(a)) * float(t),
     "lerp": lambda a, b, t: float(a) + (float(b) - float(a)) * float(t),
@@ -177,6 +179,8 @@ _FUNC_ARITY: dict[str, tuple[int, int | None]] = {
     "floor": (1, 1),
     "ceil": (1, 1),
     "sqrt": (1, 1),
+    "sin": (1, 1),
+    "cos": (1, 1),
     "clamp": (1, 3),
     "mix": (3, 3),
     "lerp": (3, 3),
@@ -265,6 +269,19 @@ def _set_nested(el: dict, prop: str, value: Any) -> None:
     node[parts[-1]] = value
 
 
+def awake(canvas: dict, props: set[str] | None = None) -> dict:
+    """The canvas for an export with live bindings: what a binding hides or empties right now is drawn anyway,
+    because the exported code shows it later. ``props`` limits this to what the target can change at runtime."""
+    kinds = {str(b.get("property")) for b in canvas.get("bindings") or []} & {
+        "opacity", "style.opacity", "visible", "width", "height", "text"}
+    kinds = kinds if props is None else kinds & props
+    if not kinds:
+        return canvas
+    shown = {b["target"] for b in canvas["bindings"] if b.get("property") == "visible"} if "visible" in kinds else set()
+    return {**canvas, "_awake": sorted(kinds),
+            "elements": [{**e, "visible": True} if e["id"] in shown else e for e in canvas["elements"]]}
+
+
 def apply_bindings(canvas: dict, extra_data: dict[str, Any] | None = None) -> dict:
     """Return a copy of ``canvas`` with all data bindings applied (or the same dict if none exist)."""
     bindings = canvas.get("bindings") or []
@@ -278,6 +295,7 @@ def apply_bindings(canvas: dict, extra_data: dict[str, Any] | None = None) -> di
     if not bindings:
         return out
     by_id = {e["id"]: e for e in out.get("elements", [])}
+    shown = out.get("_awake") or ()
     for rule in bindings:
         el = by_id.get(rule.get("target"))
         if el is None:
@@ -287,6 +305,13 @@ def apply_bindings(canvas: dict, extra_data: dict[str, Any] | None = None) -> di
         if not prop or not expr:
             continue
         val = eval_expr(expr, merged)
+        if prop in shown and (prop in ("opacity", "style.opacity", "visible")
+                              or prop == "text" and not str(val) or prop in ("width", "height") and float(val) <= 0.5):
+            if "opacity" in prop:
+                _set_nested(el, "style.opacity", 1.0)
+            elif prop == "visible":
+                el["visible"] = True
+            continue  # an empty text or bar keeps its designed look; the runtime sets the live value
         if prop == "opacity":
             fv = float(val)
             _set_nested(el, "style.opacity", max(0.0, min(1.0, fv)) if math.isfinite(fv) else 0.0)
@@ -400,6 +425,8 @@ def js_expr(expr: str, theme_colors: dict | None = None) -> str:
             a = [emit(arg) for arg in n.args]
             if fn == "sqrt":
                 return f"Math.sqrt(Math.max(0,Number({a[0]})))"
+            if fn in ("sin", "cos"):
+                return f"Math.{fn}(Number({a[0]})*Math.PI/180)"
             if fn == "round":
                 if len(a) == 1:
                     return f"Math.round(Number({a[0]}))"
@@ -491,6 +518,8 @@ def gdscript_expr(expr: str, theme_colors: dict | None = None) -> str:
             a = [emit(arg) for arg in n.args]
             if fn == "sqrt":
                 return f"sqrt(max(0.0, float({a[0]})))"
+            if fn in ("sin", "cos"):
+                return f"{fn}(deg_to_rad(float({a[0]})))"
             if fn == "round":
                 if len(a) == 1:
                     return f"round(float({a[0]}))"

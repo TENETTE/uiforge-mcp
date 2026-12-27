@@ -23,6 +23,7 @@ from .animation import apply_animation
 from .reflow import reflow
 from .widgets import live_items
 from .colors import parse_color
+from .binding import apply_bindings, awake
 from .render import (LINE_TYPES, TextLayout, _is_fill_stack, _is_none, _scales, _stroke_specs, apply_state,
                      resolve_style)
 from . import svgexport
@@ -503,6 +504,12 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
         if got is None:
             return None
         inner, css = got
+        side = css.get("text-align")
+        if side in ("right", "center") and "width" not in css and (
+                "text" in el_binds or "{" in str(el.get("text"))):
+            x0, _, x1, _ = r.element_box({**el, "rotation": 0})  # a live text grows away from its anchor
+            css["left"] = f"{_n(x1 if side == 'right' else (x0 + x1) / 2)}px"
+            css["translate"] = "-100% 0" if side == "right" else "-50% 0"
         return inner, css, "text"
     if t in ("rect", "ellipse"):
         if set(st) - _CSS_KEYS:
@@ -1065,6 +1072,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
         if decl_map:
             css_rules.append(f'[data-theme="{_ident(mode)}"]{{' + ";".join(f"{k}:{v}" for k, v in decl_map.items()) + "}")
     for c in canvases:
+        now = {e["id"]: e for e in apply_bindings(c)["elements"]}
+        c = awake(c)
         r = store.renderer(c, 1.0, language=language)
         big = r.derive(max(1.0, min(8.0, image_scale)))
         ctx = _Ctx(r, theme, out, max(1.0, min(8.0, image_scale)),
@@ -1084,6 +1093,7 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
         played = {rule["animation"] for rule in ix if rule.get("animation")}
         used_states = {rule["state"] for rule in ix if rule.get("state")}
         clickable = {rule["id"] for rule in ix if rule["trigger"] in ("click", "press", "release")}
+        click_groups = {e.get("group") for e in c["elements"] if e.get("group") and e["id"] in ix_ids}
         semantics = _semantics({**c, "elements": [r._nums(e) for e in c["elements"]]}, clickable)
         pictures: dict[str, tuple[float, float]] = {}
         baked_rot: dict[str, float] = {}
@@ -1159,6 +1169,13 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                 got = _element(ctx, el, svg_doc, bound_props)
                 eid = _ident(el["id"])
                 vt = f"view-transition-name:v-{eid}"
+                if bound_props.get(el["id"], set()) & {"opacity", "style.opacity"}:
+                    vt += f";opacity:{_n(float(resolve_style(now[el['id']].get('style'), theme).get('opacity', 1)))}"
+                if "visible" in bound_props.get(el["id"], ()) and now[el["id"]].get("visible") is False:
+                    vt += ";display:none"
+                if grp in click_groups and el["id"] not in ix_ids and el["id"] not in links and el["type"] not in (
+                        "input", "scroll", "slider", "toggle", "dropdown"):
+                    vt += ";pointer-events:none"  # a label must not swallow the click meant for its button
                 extra_attrs = ""
                 if el["id"] in links and not grp:
                     extra_attrs = _link_attrs(links[el["id"]], pages, focus.get(el["id"], 0))
@@ -1227,10 +1244,14 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             if layer_open:
                 body.append("</div>")
         if layout == "responsive" and W > 700:
-            small = reflow(store, c, _PHONE)
+            small = reflow(store, c, _PHONE, same_ids=True)
             sr = store.renderer(small, 1.0, language=language)
             sctx = _Ctx(sr, theme, out, ctx.scale)
             rules_s = [f".page{{min-height:{small['height']}px!important;overflow-x:hidden}}"]
+            gone = [f"#{_ident(e['id'])}" for e in r.canvas["elements"]
+                    if e["id"] not in {n["id"] for n in small["elements"]}]
+            if gone:  # e.g. axis labels a narrow chart leaves out
+                rules_s.append(",".join(gone) + "{display:none!important}")
             for el in sr.canvas["elements"]:
                 x0, y0, x1, y1 = sr.element_box(el)
                 got = _element(sctx, el, svgexport._Doc(), bound_props)
@@ -1422,8 +1443,10 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             + "\nconst nodes=Array.from(document.querySelectorAll('main.page[data-screen]'));"
             + "\nfunction fit(){if(!document.body.classList.contains('fit'))return;"
               "const p=nodes.find(n=>n.style.display!=='none');if(!p)return;"
-              "const s=Math.min(innerWidth/(+p.dataset.w||1),innerHeight/(+p.dataset.h||1));"
-              "p.style.transform='scale('+s+')';}"
+              "const w=+p.dataset.w||1,h=+p.dataset.h||1,tall=h>w*2.2;"
+              "document.body.classList.toggle('tall',tall);"
+              "const s=tall?Math.min(1,innerWidth/w):Math.min(innerWidth/w,innerHeight/h);"
+              "p.style.transform='scale('+s+')';p.style.marginBottom=tall?h*(s-1)+'px':'';}"
             + "\nfunction show(id){const tgt=MAP[id]||id;nodes.forEach(n=>{n.style.display=(n.dataset.screen===tgt?'':'none');});"
               "const cur=nodes.find(n=>n.dataset.screen===tgt);if(cur&&PAGES[tgt])uiforgeApplyData(cur,PAGES[tgt],null);fit();}"
             + "\nfunction go(href,mode,to){if(href==='#back'||mode==='back'){if(stack.length>1)stack.pop();show(stack[stack.length-1]);return;}"
@@ -1575,6 +1598,8 @@ html,body{margin:0;background:#0b0b10;color:#fff}
 body.fit{display:grid;place-items:center;min-height:100vh;overflow:hidden}
 .page{position:relative;overflow:hidden}
 body.fit .page{transform-origin:center center}
+body.fit.tall{place-items:start center;overflow:hidden auto}
+body.fit.tall .page{transform-origin:top center}
 .el{position:absolute;margin:0}
 .text{overflow-wrap:break-word}
 .vec svg{display:block;overflow:visible;pointer-events:none}
@@ -1877,8 +1902,11 @@ _APP_JS = """// uiforge-mcp web export: fit-to-window scaling, links, overlays, 
   function fit() {
     if (!document.body.classList.contains('fit') || !page) return;
     const w = +page.dataset.w, h = +page.dataset.h;
-    const s = Math.min(innerWidth / w, innerHeight / h);
+    const tall = h > w * 2.2;  // a long page fits the width and scrolls
+    document.body.classList.toggle('tall', tall);
+    const s = tall ? Math.min(1, innerWidth / w) : Math.min(innerWidth / w, innerHeight / h);
     page.style.transform = 'scale(' + s + ')';
+    page.style.marginBottom = tall ? h * (s - 1) + 'px' : '';
   }
   addEventListener('resize', fit); fit();
   function go(el) {
