@@ -98,7 +98,8 @@ Canvases made before this split stay in `~/UIForge`; `duplicate_canvas("shared:<
 
 - **Deterministic Vector + Cook-Torrance GGX PBR:** 39 built-in materials with CPU, CUDA, and WebGPU WGSL parity, custom `.hdr`/`.exr` IBL, live PBR parameter tuning & custom material saving, HarfBuzz BiDi/Indic typography, and 3D curved visor perspective.
 - **Built-in Production Studio UI:** 3 instant starter templates, 8-point resize handles, magnetic snap guides, `Shift+Click` multi-select, inline text edit, `Ctrl+K` Command Palette, Dark/Light themes, Color-Blindness & Pseudo-Loc simulator, Multi-Device Matrix, CSS/Tailwind/shadcn token import, and WCAG contrast audit.
-- **108 Core Operations + 142 MIT Vector Icons + 9 AAA Frames:** Native `input`, `scroll`, `slider`, `toggle`, and `dropdown` widgets, Game UI composites (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), zero-math Flex/Grid/Split layout (`add_stack`, `add_grid`, `add_split`), atomic rollback & 1-step undo, one-call `qa_screen`, multi-screen `export_project`, `import_screenshot` v2, and pixel `visual_diff`.
+- **Your Own Building Blocks:** `batch` has variables, loops, conditions and relative sizes; `define` turns any drawing into a component, frame, style or icon that works like a built-in one. Presets are starting points, not limits.
+- **121 Core Operations + 142 MIT Vector Icons + 9 AAA Frames:** Native `input`, `scroll`, `slider`, `toggle`, and `dropdown` widgets, Game UI composites (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), zero-math Flex/Grid/Split layout (`add_stack`, `add_grid`, `add_split`), atomic rollback & 1-step undo, one-call `qa_screen`, multi-screen `export_project`, `import_screenshot` v2, and pixel `visual_diff`.
 
 <table>
   <tr>
@@ -123,7 +124,7 @@ Canvases made before this split stay in `~/UIForge`; `duplicate_canvas("shared:<
   </tr>
 </table>
 
-> **See more:** [Full Showcase Gallery (`docs/SHOWCASES.md`)](docs/SHOWCASES.md) — Studio launcher, responsive mode, PBR normal/ORM texture maps, racing HUD, animations, and all 108 operations.
+> **See more:** [Full Showcase Gallery (`docs/SHOWCASES.md`)](docs/SHOWCASES.md) — Studio launcher, responsive mode, PBR normal/ORM texture maps, racing HUD, animations, and all 121 operations.
 
 ---
 
@@ -157,7 +158,7 @@ Measured locally on **Windows 11, Python 3.12, NVIDIA GeForce RTX 4060 Ti** (`UI
 
 ## Documentation & License
 
-- **[`docs/SHOWCASES.md`](docs/SHOWCASES.md)** — Full Studio UI, PBR, HUD, animation & 108-tool gallery
+- **[`docs/SHOWCASES.md`](docs/SHOWCASES.md)** — Full Studio UI, PBR, HUD, animation & 121-tool gallery
 - **[`configs/README.md`](configs/README.md)** — Multi-mode launch & MCP configs for 9+ AI clients
 - **[`docs/GUIDE.md`](docs/GUIDE.md)** — Complete feature & engine reference (Turkish)
 - **[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)** — Verified OS, engine, GPU & client matrix

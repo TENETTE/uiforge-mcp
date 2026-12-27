@@ -598,7 +598,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let R = 2.0 * ndv * N - V;
     if (p.env_str > 0.0) {
         let env_s = studio_ibl(R, rough);
-        let f_ibl = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
+        let f_ibl = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * (1.0 - 0.9 * met) * pow(1.0 - ndv, 5.0);
         let spec_i = env_s * f_ibl * (0.88 + 0.32 * met);
         let diff_i = (vec3<f32>(1.0) - f_ibl) * (1.0 - met) * alb * vec3<f32>(0.36, 0.38, 0.43);
         col = col + (spec_i + diff_i) * p.env_str * ao;
@@ -610,7 +610,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         col = col + (cc_d + cc_e * cc_f * 0.75) * p.clearcoat;
     }
     col = col + emis_in[idx].xyz;
-    let srgb = lin_to_srgb(aces(col * p.exposure));
+    let lit = col * p.exposure;
+    let peak = max(max(lit.x, max(lit.y, lit.z)), 1e-5);
+    let toned = mix(aces(lit), lit / peak * aces(vec3<f32>(peak * 0.6)), 0.65 * met);
+    let srgb = lin_to_srgb(toned);
     rgba_out[idx] = vec4<f32>(srgb, alb4.w);
 }
 """

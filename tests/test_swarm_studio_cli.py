@@ -492,12 +492,12 @@ def test_workflow_resize_preview_and_template_guards(ws):
     srv.create_canvas("wf_c", 400, 240, background="#0b0e14")
     srv.add_text("wf_c", "{title}", x=20, y=30, id="lbl", color="#ffffff")
 
-    with pytest.raises(ValueError, match="between 1 and 8192"):
+    with pytest.raises(ValueError, match="between 1 and 16384"):
         tw.resize_canvas("wf_c", width=-50, height=200)
-    with pytest.raises(ValueError, match="between 1 and 8192"):
+    with pytest.raises(ValueError, match="between 1 and 16384"):
         tw.resize_canvas("wf_c", width=0, height=200)
 
-    with pytest.raises(ValueError, match="between 1 and 8192"):
+    with pytest.raises(ValueError, match="between 1 and 16384"):
         tw.preview_resolutions("wf_c", sizes=[[0, 100]])
 
     # String guide is accepted cleanly without splitting into chars

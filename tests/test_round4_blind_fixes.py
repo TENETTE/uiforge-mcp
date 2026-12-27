@@ -124,7 +124,7 @@ def test_05_wpf_button_wraps_full_tab_bg_and_wires_links(ws, tmp_path):
 def test_06_pbr_maps_apply_3d_layer_perspective_matching_beauty(ws, tmp_path):
     s.create_canvas("pbr3d", 480, 360, background="#000000@0")
     s.create_layer("pbr3d", "tilted", style={"perspective": {"rotate_y": -24, "rotate_x": 8, "fov": 60, "visor_curve": 0}})
-    s.add_frame("pbr3d", 140, 60, 220, 220, preset="medieval_iron", title="MAP", id_prefix="mm", layer="tilted")
+    s.add_frame("pbr3d", 140, 60, 220, 220, preset="medieval_iron", material="iron", title="MAP", id_prefix="mm", layer="tilted")
     out = tmp_path / "pbr_out"
     td.export_pbr_maps("pbr3d", out_dir=str(out), engine="godot")
     beauty = np.asarray(Image.open(out / "pbr3d_beauty.png").convert("RGBA"))

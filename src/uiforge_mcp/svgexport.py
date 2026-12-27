@@ -363,6 +363,18 @@ def _text_element(doc: _Doc, r: Renderer, el: dict, st: dict) -> bool:
     return True
 
 
+def webp_bytes(img, quality: int) -> bytes:
+    """WebP data: lossless while that stays small, as lossy WebP draws coloured rings into dark gradients at any quality."""
+    if img.width * img.height <= 1_500_000:
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", lossless=True, quality=60, method=4)
+        if buf.tell() <= 400_000:
+            return buf.getvalue()
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP", quality=quality, method=4)
+    return buf.getvalue()
+
+
 def _image(doc: _Doc, img, x: float, y: float, name: str, blend: str = "normal") -> None:
     from PIL import features as _pil_feat
     scale = doc.scale
@@ -370,19 +382,14 @@ def _image(doc: _Doc, img, x: float, y: float, name: str, blend: str = "normal")
     has_webp = bool(_pil_feat.check("webp"))
     mime = "image/png"
     if fmt == "webp" and has_webp:
-        buf = io.BytesIO()
-        img.save(buf, format="WEBP", quality=90, method=4)
-        raw = buf.getvalue()
+        raw = webp_bytes(img, 90)
         mime = "image/webp"
     else:
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)
         raw = buf.getvalue()
         if fmt == "auto" and has_webp and len(raw) > 200_000:
-            webp_q = 82 if len(raw) > 1_000_000 else 88
-            wbuf = io.BytesIO()
-            img.save(wbuf, format="WEBP", quality=webp_q, method=4)
-            wraw = wbuf.getvalue()
+            wraw = webp_bytes(img, 82 if len(raw) > 1_000_000 else 88)
             if len(wraw) < len(raw) * 0.85:
                 raw = wraw
                 mime = "image/webp"

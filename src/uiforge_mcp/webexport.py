@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from .animation import apply_animation
+from .reflow import reflow
+from .widgets import live_items
 from .colors import parse_color
 from .render import (LINE_TYPES, TextLayout, _is_fill_stack, _is_none, _scales, _stroke_specs, apply_state,
                      resolve_style)
@@ -32,6 +34,9 @@ _TEXT_KEYS = _CSS_KEYS | {"font", "weight", "size", "letter_spacing", "line_heig
 _BLENDS = {"multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light",
            "soft-light", "difference"}
 _STATE_PSEUDO = {"hover": ":hover", "pressed": ":active", "focused": ":focus-within"}
+
+
+_PHONE = 390  # CSS px the narrow layout of responsive pages is computed for
 
 
 def _n(v: float) -> str:
@@ -61,6 +66,11 @@ def _scope_css_rules(rules: list[str], scope_cls: str) -> str:
             continue
         if rule.startswith("@keyframes ") or "{" not in rule:
             out.append(rule)
+            continue
+        if rule.startswith("@media"):
+            head, inner = rule.split("{", 1)
+            nested = re.findall(r"[^{}]+\{[^{}]*\}", inner)
+            out.append(f"{head}{{{_scope_css_rules(nested, scope_cls)}}}")
             continue
         sel_str, body = rule.split("{", 1)
         scoped = []
@@ -634,20 +644,21 @@ def _element(ctx: _Ctx, el: dict, svg_doc, bound_props: dict[str, set[str]] | No
         scol = ctx.color(el.get("subtitle_color", "#94a3b8"))
         fsize = float(el.get("size", 13))
         parts_html = []
-        for i, raw_item in enumerate(el.get("items") or []):
+        rows = live_items(el, ctx.r.canvas.get("data"))
+        for i, raw_item in enumerate(rows or ([{"title": " "}] if el.get("bind") else [])):
             if isinstance(raw_item, dict):
                 title = str(raw_item.get("title") or raw_item.get("label") or f"Item {i + 1}")
                 sub = str(raw_item.get("subtitle") or "")
                 badge = str(raw_item.get("badge") or "")
             else:
                 title, sub, badge = str(raw_item), "", ""
-            sub_h = f'<div style="font-size:{_n(max(10.0, fsize * 0.82))}px;color:{scol}">{html.escape(sub)}</div>' if sub else ""
+            sub_h = f'<div data-f="subtitle" style="font-size:{_n(max(10.0, fsize * 0.82))}px;color:{scol}">{html.escape(sub)}</div>' if sub or el.get("bind") else ""
             bdg_col = ctx.color(el.get("badge_color") or ctx.colors.get("accent") or ctx.colors.get("primary") or "#38bdf8")
-            bdg_h = f'<span style="margin-left:auto;color:{bdg_col};font-weight:700;font-size:{_n(max(10.0, fsize * 0.85))}px">{html.escape(badge)}</span>' if badge else ""
+            bdg_h = f'<span data-f="badge" style="margin-left:auto;color:{bdg_col};font-weight:700;font-size:{_n(max(10.0, fsize * 0.85))}px">{html.escape(badge)}</span>' if badge or el.get("bind") else ""
             parts_html.append(
                 f'<div class="scroll-item" style="min-height:{_n(row_h)}px;flex:0 0 auto;border-radius:6px;background:{ifill};'
-                f'color:{icol};font-size:{_n(fsize)}px;padding:6px 10px;display:flex;align-items:center;gap:8px">'
-                f'<div><div style="font-weight:600">{html.escape(title)}</div>{sub_h}</div>{bdg_h}</div>'
+                f'color:{icol};font-size:{_n(fsize)}px;line-height:1.2;padding:2px 10px;display:flex;align-items:center;gap:8px">'
+                f'<div><div data-f="title" style="font-weight:600">{html.escape(title)}</div>{sub_h}</div>{bdg_h}</div>'
             )
         return "".join(parts_html), css, "scroll"
     if t == "slider":
@@ -899,16 +910,13 @@ def _save_raster_asset(img, assets_dir: Path, stem: str, image_format: str = "au
     has_webp = bool(_pil_feat.check("webp"))
     if fmt == "webp" and has_webp:
         name = f"{stem}.webp"
-        img.save(assets_dir / name, format="WEBP", quality=90, method=4)
+        (assets_dir / name).write_bytes(svgexport.webp_bytes(img, 90))
         return name
     png_buf = io.BytesIO()
     img.save(png_buf, format="PNG", optimize=True)
     png_bytes = png_buf.getvalue()
     if fmt == "auto" and has_webp and (prefer_compact or len(png_bytes) > 200_000):
-        webp_q = 82 if (prefer_compact or len(png_bytes) > 1_000_000) else 88
-        webp_buf = io.BytesIO()
-        img.save(webp_buf, format="WEBP", quality=webp_q, method=4)
-        webp_bytes = webp_buf.getvalue()
+        webp_bytes = svgexport.webp_bytes(img, 82 if (prefer_compact or len(png_bytes) > 1_000_000) else 88)
         if len(webp_bytes) < len(png_bytes) * 0.85:
             name = f"{stem}.webp"
             (assets_dir / name).write_bytes(webp_bytes)
@@ -941,6 +949,10 @@ def _picture(ctx: _Ctx, el: dict, big, beneath: list[str], include_background: b
     px, py = ctx.r._pivot(el, box)
     css["transform-origin"] = f"{_n(px - px0 / s)}px {_n(py - py0 / s)}px"
     return f"assets/{name}", css
+
+
+def _corner(css: dict) -> tuple[float, float]:
+    return tuple(float(str(css.get(k, "0px")).removesuffix("px") or 0) for k in ("left", "top"))
 
 
 def _anchor(css: dict, el: dict, W: float, H: float) -> None:
@@ -1072,6 +1084,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
         played = {rule["animation"] for rule in ix if rule.get("animation")}
         used_states = {rule["state"] for rule in ix if rule.get("state")}
         clickable = {rule["id"] for rule in ix if rule["trigger"] in ("click", "press", "release")}
+        semantics = _semantics({**c, "elements": [r._nums(e) for e in c["elements"]]}, clickable)
+        pictures: dict[str, tuple[float, float]] = {}
         baked_rot: dict[str, float] = {}
         bound_props: dict[str, set[str]] = {}
         for b in c.get("bindings") or []:
@@ -1149,7 +1163,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                 if el["id"] in links and not grp:
                     extra_attrs = _link_attrs(links[el["id"]], pages, focus.get(el["id"], 0))
                 extra_attrs += _ix_attrs(el["id"], ix_ids, clickable, extra_attrs, focus.get(el["id"], 0))
-                if el.get("note"):
+                extra_attrs += semantics.get(el["id"], "")
+                if el.get("note") and not str(el["note"]).startswith("icon:"):
                     extra_attrs += f' title="{html.escape(str(el["note"]))}"'
                 if got is None:
                     pic = _picture(ctx, el, big, beneath, include_background)
@@ -1157,6 +1172,7 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                         continue
                     src, css = pic
                     if layout == "responsive":
+                        pictures[eid] = _corner(css)
                         _anchor(css, el, W, H)
                     if el.get("fixed"):
                         css["position"] = "fixed"
@@ -1167,6 +1183,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                     continue
                 inner, css, kind = got
                 if layout == "responsive":
+                    if kind in ("img", "svg"):
+                        pictures[eid] = _corner(css)
                     _anchor(css, el, W, H)
                 if el.get("fixed"):
                     css["position"] = "fixed"
@@ -1195,7 +1213,8 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                     body.append(f'<input class="el input toggle-switch" id="{eid}" {inner} style="{decl}"{extra_attrs}>')
                     body.extend(_widget_chrome(ctx, el, eid, layout, W, H))
                 elif kind == "scroll":
-                    body.append(f'<div class="el scroll" id="{eid}" style="{decl}"{extra_attrs}>{inner}</div>')
+                    live = f' data-list="{html.escape(str(el["bind"]), quote=True)}"' if el.get("bind") else ""
+                    body.append(f'<div class="el scroll" id="{eid}" style="{decl}"{live}{extra_attrs}>{inner}</div>')
                 elif kind == "select":
                     body.extend(_widget_chrome(ctx, el, eid, layout, W, H))
                     b_attr, opt_body = inner.split("||", 1)
@@ -1207,6 +1226,33 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
                 open_group = None
             if layer_open:
                 body.append("</div>")
+        if layout == "responsive" and W > 700:
+            small = reflow(store, c, _PHONE)
+            sr = store.renderer(small, 1.0, language=language)
+            sctx = _Ctx(sr, theme, out, ctx.scale)
+            rules_s = [f".page{{min-height:{small['height']}px!important;overflow-x:hidden}}"]
+            for el in sr.canvas["elements"]:
+                x0, y0, x1, y1 = sr.element_box(el)
+                got = _element(sctx, el, svgexport._Doc(), bound_props)
+                eid = _ident(el["id"])
+                if eid in pictures:  # pictures and SVG shapes: move and scale around the element's own corner
+                    bx = r.element_box(next(e for e in r.canvas["elements"] if e["id"] == el["id"]))
+                    left, top = pictures[eid]
+                    sx, sy = (x1 - x0) / max(0.01, bx[2] - bx[0]), (y1 - y0) / max(0.01, bx[3] - bx[1])
+                    rules_s.append(f"#{eid}{{translate:{_n(x0 - bx[0])}px {_n(y0 - bx[1])}px;scale:{sx:.4g} {sy:.4g};"
+                                   f"transform-origin:{_n(bx[0] - left)}px {_n(bx[1] - top)}px!important;"
+                                   f"left:{_n(left)}px!important;top:{_n(top)}px!important;right:auto!important;bottom:auto!important}}")
+                    continue
+                box = {k: v for k, v in (got[1] if got else {}).items() if k in ("left", "top", "width", "height", "font-size")}
+                rules_s.append(f"#{eid}{{right:auto!important;bottom:auto!important;"
+                               + "".join(f"{k}:{v}!important;" for k, v in box.items()) + "}")
+                if el["type"] in ("input", "slider", "toggle", "dropdown"):
+                    for tag in _widget_chrome(sctx, el, eid, "fit", small["width"], small["height"]):
+                        look = dict(d.split(":", 1) for d in re.search(r'style="([^"]*)"', tag)[1].split(";") if ":" in d)
+                        spot = f'[data-val-for="{eid}"]' if "data-val-for" in tag else f'label[for="{eid}"]'
+                        rules_s.append(spot + "{right:auto!important;bottom:auto!important;" + "".join(
+                            f"{k}:{v}!important;" for k, v in look.items() if k in ("left", "top", "width", "right")) + "}")
+            page_css.append(f"@media (max-width:{int(W * 0.62)}px){{" + "".join(rules_s) + "}")
         for state in [s for s in states if s in _STATE_PSEUDO or s in used_states]:
             pseudo = _STATE_PSEUDO.get(state)
             posed = apply_state(c, state)
@@ -1297,7 +1343,7 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             "file": pages[c["id"]], "fonts_css": fonts_css, "size": size, "bg_css": bg_css,
             "page_css": "".join(page_css), "page_css_list": list(page_css),
             "body": "\n".join(body), "W": W, "H": H, "ix": cfg}
-        doc = (f"<!doctype html>\n<html lang=\"{html.escape(language or 'en')}\"><head><meta charset=\"utf-8\">"
+        doc = (f"<!doctype html>\n<html lang=\"{html.escape(language or store.language_of(c) or 'en')}\"><head><meta charset=\"utf-8\">"
                f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                f"<link rel=\"icon\" href=\"data:,\">"
                f"<title>{html.escape(str(c.get('name') or c['id']))}</title>"
@@ -1388,7 +1434,7 @@ def build(store, canvases: list[dict], out: Path, layout: str, language: str | N
             + "\naddEventListener('resize',fit);fit();\n})();"
         )
         sf_doc = (
-            f'<!doctype html>\n<html lang="{html.escape(language or "en")}"><head><meta charset="utf-8">'
+            f'<!doctype html>\n<html lang="{html.escape(language or store.language_of(canvases[0]) or "en")}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<link rel="icon" href="data:,">'
             f'<title>{html.escape(str(canvases[0].get("name") or canvases[0]["id"]))}</title>'
@@ -1416,6 +1462,37 @@ def _hex(value: Any, theme_colors: Any) -> str:
     return f"#{r:02x}{g:02x}{b:02x}" if a == 255 else f"rgba({r}, {g}, {b}, {_n(a / 255)})"
 
 
+def _semantics(c: dict, ix_ids: set) -> dict[str, str]:
+    """Extra attributes per element: names for clickable shapes, headings, and the author's export.web settings."""
+    texts = [e for e in c["elements"] if e.get("type") == "text" and e.get("visible") is not False]
+    by_group: dict[str, list[str]] = {}
+    for e in texts:
+        if e.get("group"):
+            by_group.setdefault(e["group"], []).append(str(e.get("text") or ""))
+    out: dict[str, str] = {}
+    active_groups = {i[6:] for i in ix_ids if str(i).startswith("group:")} | {
+        e.get("group") for e in c["elements"] if e["id"] in ix_ids or e["id"] in (c.get("links") or {})}
+    for e in c["elements"]:
+        if e["id"] in ix_ids and e.get("type") != "text" and by_group.get(e.get("group")):
+            out[e["id"]] = f' aria-label="{html.escape(" ".join(by_group[e["group"]]), quote=True)}"'
+    sizes = sorted(float(e.get("size") or 24) for e in texts)
+    body = sizes[len(sizes) // 2] if sizes else 0
+    big = [e for e in texts if float(e.get("size") or 24) >= max(18.0, body * 1.25) and e.get("group") not in active_groups
+           and re.search(r"[^\W\d_]{2}", str(e.get("text") or "")) and "{" not in str(e.get("text"))]
+    levels = sorted({float(e.get("size") or 24) for e in big}, reverse=True)
+    for e in big:
+        out[e["id"]] = f' role="heading" aria-level="{min(3, levels.index(float(e.get("size") or 24)) + 1)}"'
+    for e in c["elements"]:
+        own = (e.get("export") or {}).get("web") if isinstance(e.get("export"), dict) else None
+        if isinstance(own, dict):
+            for key, value in (own.get("attrs") or {}).items():
+                if not re.fullmatch(r"(aria-[a-z]+|data-[a-z0-9-]+|role|title|lang|tabindex)", str(key)):
+                    raise ValueError(f"{e['id']}: export.web.attrs allows aria-*, data-*, role, title, lang, tabindex - not '{key}'")
+                out[e["id"]] = re.sub(rf' {re.escape(str(key))}="[^"]*"', "", out.get(e["id"], "")) + (
+                    f' {key}="{html.escape(str(value), quote=True)}"')
+    return out
+
+
 def _ix_attrs(key: str, ix_ids: set, clickable: set, existing: str, tab: int) -> str:
     if key not in ix_ids:
         return ""
@@ -1436,6 +1513,11 @@ def _ix_config(c: dict, ix: list, pages: dict, theme_colors: dict | None = None,
             r["animKey"] = _ident(r["animation"])
         if r.get("state"):
             r["stateKey"] = _ident(r["state"])
+        if r.get("when"):
+            r["when"] = binding.js_expr(r["when"], theme_colors=theme_colors)
+        if r.get("data"):
+            r["data"] = {k: {"js": binding.js_expr(v["expr"], theme_colors=theme_colors)}
+                         if isinstance(v, dict) and "expr" in v else v for k, v in r["data"].items()}
         if r["action"] in ("navigate", "overlay"):
             r["href"], r["to"] = pages.get(r["target"], f"{_ident(r['target'])}.html"), r["target"]
         elif r["action"] == "back":
@@ -1545,11 +1627,16 @@ function _ufClearShared() {
   _ufMemShared = {};
   try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('uiforge_shared_state'); } catch (e) {}
 }
+function _ufEval(js, d) {
+  try { return (new Function('d', 'return (' + js + ');'))(d); } catch (e) { return undefined; }
+}
 function uiforgeApplyData(root, cfg, patch) {
   cfg = cfg || {};
   var shared = _ufReadShared(cfg);
-  var d = Object.assign({}, cfg.data || {}, shared, patch || {});
+  var before = cfg.data || {};
+  var d = Object.assign({}, before, shared, patch || {});
   cfg.data = d;
+  if (patch && cfg.onChange) Object.keys(patch).forEach(function (k) { if (before[k] !== d[k]) cfg.onChange(k); });
   if (patch && Object.keys(patch).length) _ufWriteShared(cfg, patch);
   if (!root) return d;
   var tpls = cfg.templates || {};
@@ -1610,6 +1697,17 @@ function uiforgeApplyData(root, cfg, patch) {
       }
     } catch (e) {}
   });
+  root.querySelectorAll('[data-list]').forEach(function (list) {
+    var rows = d[list.dataset.list];
+    if (!Array.isArray(rows)) return;
+    var tpl = list._ufRow || (list._ufRow = list.firstElementChild && list.firstElementChild.cloneNode(true));
+    if (!tpl) return;
+    list.replaceChildren.apply(list, rows.map(function (row) {
+      var el = tpl.cloneNode(true), v = row && typeof row === 'object' ? row : { title: row };
+      el.querySelectorAll('[data-f]').forEach(function (f) { f.textContent = v[f.dataset.f] == null ? '' : String(v[f.dataset.f]); });
+      return el;
+    }));
+  });
   root.querySelectorAll('[data-bind]').forEach(function (inp) {
     var k = inp.dataset.bind;
     if (!(k in d)) return;
@@ -1644,6 +1742,7 @@ function uiforgeAttach(root, cfg, go, onSfx) {
   }
   function act(r, srcEl) {
     var run = function () {
+      if (r.when && !_ufEval(r.when, cfg.data || {})) return;
       if (r.sfx && onSfx) onSfx(r.sfx, r.id);
       var a = r.action;
       if (a === 'play') {
@@ -1655,7 +1754,14 @@ function uiforgeAttach(root, cfg, go, onSfx) {
       else if (a === 'set_state') stateHost(r, srcEl).classList.add('s-' + r.stateKey);
       else if (a === 'clear_state') stateHost(r, srcEl).classList.remove('s-' + r.stateKey);
       else if (a === 'toggle_state') stateHost(r, srcEl).classList.toggle('s-' + r.stateKey);
-      else if (a === 'set_data' && r.data) { uiforgeApplyData(root, cfg, r.data); }
+      else if (a === 'set_data' && r.data) {
+        var patch = {};
+        Object.keys(r.data).forEach(function (k) {
+          var v = r.data[k];
+          patch[k] = v && typeof v === 'object' && 'js' in v ? _ufEval(v.js, cfg.data || {}) : v;
+        });
+        uiforgeApplyData(root, cfg, patch);
+      }
       else if (a === 'reset_data') {
         _ufClearShared();
         cfg.data = Object.assign({}, cfg.defaults || {});
@@ -1750,8 +1856,14 @@ function uiforgeAttach(root, cfg, go, onSfx) {
       || root.querySelector('[data-bind]')) {
     uiforgeApplyData(root, cfg, null);
   }
+  cfg.onChange = function (k) { timers.push(setTimeout(function () { fire(null, 'change:' + k); }, 0)); };
+  var loops = rules.filter(function (r) { return r.trigger.indexOf('timer:') === 0; }).map(function (r) {
+    return setInterval(function () { if (!isHidden()) act(r, null); }, Number(r.trigger.slice(6)) * 1000);
+  });
   fire(null, 'load');
   return function () {
+    cfg.onChange = null;
+    loops.forEach(clearInterval);
     timers.forEach(clearTimeout);
     if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
     listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2]); });
@@ -2115,7 +2227,7 @@ def build_react(store, canvases: list[dict], out: Path, language: str | None, in
                 "include": ["src"],
             }, indent=2) + "\n", encoding="utf-8")
         (out / "index.html").write_text(
-            f'<!doctype html>\n<html lang="{html.escape(language or "en")}"><head><meta charset="utf-8">'
+            f'<!doctype html>\n<html lang="{html.escape(language or store.language_of(canvases[0]) or "en")}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{html.escape(str(canvases[0].get("name") or canvases[0]["id"]))}</title></head>'
             f'<body style="margin:0;background:#070b14;display:grid;place-items:center;min-height:100vh">'

@@ -18,9 +18,20 @@ Tool'lar listede yoksa (`create_canvas`, `preview` görünmüyorsa) server bağl
 - Aynı projede başka bir oturum da çalışıyor olabilir: değişiklikler kaybolmaz ama canvas sen bakmıyorken değişebilir. Tanımadığın eleman görürsen silme. Başka oturum canvası değiştirdiyse `undo` geçmişin sıfırlanır; riskli işten önce `canvas_version("save")` kullan.
 - Motor projesine yazarken `out_dir` / `path` için mutlak yol ver; göreli yol workspace'in `exports/` klasörüne gider.
 
-## 1. Kalite ve Stil Seçimi (Zorunlu İlk Karar)
+## Hazır parçalar başlangıçtır, sınır değildir
 
-Her tasarım AAA veya aşırı süslü **olmamalıdır**! Kullanıcının hedefine göre ilk iş `set_theme(style_preset=..., quality=...)` çağır (veya tek canvas için `update_canvas(quality=..., style_preset=...)`):
+Listede olmayan bir görünüm gerekiyorsa en yakın hazır parçaya razı olma, kendin kur:
+
+- **Çizim dili (`batch`):** `{"op":"let","g":16}`, `{"op":"repeat","count":5,"as":"i","do":[...]}` ya da `"over": [satırlar]`, her işlemde `"when"`, her sayıda ifade: `"x":"panel.right + g"`, `"y":"prev.bottom + 8"`, `"width":"50% - g"`. Koordinatları elle hesaplama. Bir işleme `"canvas"` verip birden çok ekranı tek çağrıda kur. Ayrıntı: `guide("program")`.
+- **Kendi parçan (`define`):** iki kereden fazla kullanacağın her şeyi `component` yap; kutusuna göre yeniden akar. `frame`, `style` ve `icon` (SVG klasörü dahil) da tanımlanır ve hazır olanla aynı şekilde kullanılır.
+- **Hazır parçayı aç:** `batch(..., explain=true)` onu oluşturan sade işlemleri döndürür; değiştir, `define` ile kendi parçan yap.
+- **Bütün parçaları birden değiştir:** butonlar temanın `button` stilini, slot / kart / ikincil butonlar `panel` stilini (varsa `slot`, `card`, `tab`) izler. Görünümü parça parça değil bu stillerden kur.
+- **Uyarıları oku:** yanlış yazılan ad artık `warnings` / `ignored_arguments` içinde doğru yazımıyla döner; o özellik uygulanmamıştır, düzelt.
+- Bu belgedeki sayılar ve "en fazla" kuralları iyi varsayılanlardır. Kullanıcı ya da tasarım fikri gerektiriyorsa bilerek boz ve nedenini bir cümleyle söyle; `review_canvas(ignore=["contrast:filigran"])` o tercihi bir daha önüne getirmez.
+
+## 1. Kalite ve Stil Seçimi (İlk Karar)
+
+Her tasarım AAA veya aşırı süslü **olmamalıdır**! Kullanıcının hedefine göre önce `set_theme(style_preset=..., quality=...)` çağır; hiçbiri uymuyorsa `define(kind="style")` ile kendi stilini tanımla (veya tek canvas için `update_canvas(quality=..., style_preset=...)`):
 
 | Kullanıcı İsteği | `style_preset` | `quality` | Gerçek Motor Etkisi |
 | --- | --- | --- | --- |
@@ -67,7 +78,7 @@ Yalnızca işin gerektirdiğini oku:
 | İş | Dosya |
 | --- | --- |
 | Stilize / gerçekçi görünüm, katman, ışık, gölge, materyal, gösterge kadranı, shader | `references/stil-ve-isik.md` |
-| Canlı yerleşim, bileşen, durum, varyant, veri bağlama, boolean / path, ikon, yazı, buton / bar / slot tarifleri | `references/yerlesim-ve-bilesen.md` |
+| Canlı yerleşim, bileşen, durum, varyant, veri bağlama, grafik / tablo, karışık yazı, boolean / path, ikon, tarifler | `references/yerlesim-ve-bilesen.md` |
 | Keyframe, ease, süre, animasyon çıktısı, tıklama / hover kuralları | `references/animasyon-ve-etkilesim.md` |
 | Hangi export, Unity / Unreal / Godot / Roblox adımları, 9-slice | `references/cikti.md` |
 
@@ -115,6 +126,10 @@ Yalnızca işin gerektirdiğini oku:
 6. Yazı varsa `language="pseudo-long"` ve `"pseudo-rtl"` ile tekrar bak.
 7. Erişilebilirlik: `preview(simulate="deuteranopia")` gibi renk körlüğü simülasyonlarıyla, anlam yalnızca renkle verilmiş mi?
 8. Kit bitince `contact_sheet`: radius, kontur, ışık yönü ve renkler tutarlı mı?
+
+9. Referans görsel varsa `compare_to(canvas, görsel)` ile ışık, renk ve yoğunluk farkını ölç; kopyalama, dili yakala.
+10. Web ya da WPF teslim ediyorsan `verify_export(canvas, "web" | "wpf")` çıktıyı gerçekten çalıştırıp tasarımla karşılaştırır. Sonuçtaki `unsupported_bindings` listesini kullanıcıya söyle.
+11. Kullanıcı Studio'da not bıraktıysa `get_notes()` ile oku, uygula, `resolve_note` ile kapat.
 
 Bir şey beklediğin gibi çıkmadıysa `get_canvas(details=true)` ile gerçek değerlere bak, `undo` ile geri al.
 

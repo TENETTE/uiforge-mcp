@@ -401,6 +401,20 @@ html, body {
 .snap-line { position: absolute; pointer-events: none; z-index: 6; }
 .snap-v { top: 0; bottom: 0; width: 1px; background: #f43f5e; box-shadow: 0 0 6px rgba(244, 63, 94, 0.7); }
 .snap-h { left: 0; right: 0; height: 1px; background: #f43f5e; box-shadow: 0 0 6px rgba(244, 63, 94, 0.7); }
+/* Notes for the AI */
+.note-pin {
+  position: absolute; z-index: 7; width: 24px; height: 24px; margin: -24px 0 0 0; padding: 0; cursor: pointer;
+  border: 2px solid #fff; border-radius: 12px 12px 12px 2px; background: #f59e0b; color: #1a1206; font: 700 11px/1 var(--mono, monospace);
+}
+.note-pin:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.note-form {
+  position: absolute; z-index: 11; width: 240px; padding: 10px; display: grid; gap: 8px;
+  background: var(--chrome); color: var(--ink); border: 1px solid var(--amber); border-radius: 8px;
+}
+.note-form[hidden] { display: none; }
+.note-form textarea { width: 100%; min-height: 64px; resize: vertical; background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 5px; padding: 6px; font: inherit; }
+.note-form div { display: flex; justify-content: flex-end; gap: 6px; }
+#stage-img.noting { cursor: crosshair; }
 /* Inline Double-Click Text Editor */
 .inline-editor {
   position: absolute; z-index: 10;

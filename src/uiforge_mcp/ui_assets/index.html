@@ -168,6 +168,7 @@
               <option value="game">Game Scene</option>
             </select>
             <button class="btn-sm" id="btn-ids" aria-pressed="false" title="Toggle element ID overlay">IDs</button>
+            <button class="btn-sm" id="btn-note" aria-pressed="false" title="Leave a note for the AI: click a spot on the canvas">Note</button>
             <button class="btn-sm" id="btn-guides" aria-pressed="false" title="Toggle safe-area & grid guides">Guides</button>
             <select id="state-sel" class="sel" aria-label="Preview interaction state" title="Preview interaction state"><option value="">State: default</option></select>
             <select id="sim-sel" class="sel" aria-label="Vision and localization simulator" title="Color-blindness & pseudo-localization simulator">
@@ -231,6 +232,11 @@
 
           <div class="canvas-frame" id="canvas-frame" hidden>
             <img id="stage-img" alt="Active design canvas" draggable="false" />
+            <div id="note-pins"></div>
+            <form class="note-form" id="note-form" hidden>
+              <textarea id="note-text" rows="3" maxlength="2000" placeholder="What should change here?" aria-label="Note text"></textarea>
+              <div><button type="button" class="btn-sm" id="note-cancel">Cancel</button><button type="submit" class="btn-sm on">Save note</button></div>
+            </form>
             <div class="snap-line snap-v" id="snap-v" hidden aria-hidden="true"></div>
             <div class="snap-line snap-h" id="snap-h" hidden aria-hidden="true"></div>
             <div class="sel-box" id="sel-box">

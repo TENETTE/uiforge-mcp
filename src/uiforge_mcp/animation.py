@@ -16,7 +16,10 @@ import copy
 import math
 import re
 from collections import OrderedDict
+from functools import lru_cache
 from typing import Any
+
+import numpy as np
 
 from .colors import parse_color, to_hex
 from .render import shift_element
@@ -83,6 +86,77 @@ def _ease_in(style: str, t: float) -> float:
     raise ValueError(f"unknown easing style '{style}'")
 
 
+def _spring(params: tuple, t: float) -> float:
+    """Damped spring released at 0; the keyframe segment lasts until it has settled within 0.5 %."""
+    k, d, m, v0 = params
+    w = math.sqrt(k / m)
+    zeta = d / (2 * math.sqrt(k * m))
+    settle = 5.3 / (min(zeta, 1.0) * w) if zeta < 1 else 5.3 * 2 * zeta / w
+
+    def pos(x: float) -> float:
+        if zeta < 1:
+            wd = w * math.sqrt(1 - zeta * zeta)
+            return 1 - math.exp(-zeta * w * x) * (math.cos(wd * x) + (zeta * w - v0) / wd * math.sin(wd * x))
+        return 1 - math.exp(-w * x) * (1 + (w - v0) * x) if zeta < 1.0001 else 1 - math.exp(-w * x / (2 * zeta))
+
+    return 1.0 if t >= 1 else pos(t * settle)
+
+
+@lru_cache(maxsize=128)
+def _morph_rings(a: str, b: str) -> tuple:
+    """Matching point rings of two SVG paths: same count, direction and starting corner."""
+    from . import geometry as geo
+
+    def rings(d: str) -> list[tuple[np.ndarray, bool]]:
+        out = []
+        for pts, closed in geo.parse_svg_path(d, 4.0):
+            p = np.asarray(pts, dtype=float)
+            if len(p) > 1:
+                out.append((p, bool(closed) or bool(np.allclose(p[0], p[-1]))))
+        return out
+
+    def even(p: np.ndarray, closed: bool, n: int) -> np.ndarray:
+        if closed and not np.allclose(p[0], p[-1]):
+            p = np.vstack([p, p[:1]])
+        run = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+        at = np.linspace(0, run[-1] or 1.0, n, endpoint=not closed)
+        return np.stack([np.interp(at, run, p[:, i]) for i in (0, 1)], axis=1)
+
+    ra, rb = rings(a), rings(b)
+    if not ra or not rb:
+        raise ValueError("path animation needs two drawable paths")
+    out = []
+    for i in range(max(len(ra), len(rb))):
+        (pa, ca), (pb, cb) = ra[min(i, len(ra) - 1)], rb[min(i, len(rb) - 1)]
+        closed = ca and cb
+        qa, qb = even(pa, ca, 120), even(pb, cb, 120)
+        if i >= len(ra):
+            qa = np.repeat(qb.mean(0)[None], 120, 0)  # a part that appears grows out of its centre
+        if i >= len(rb):
+            qb = np.repeat(qa.mean(0)[None], 120, 0)
+        if closed:
+            area = [float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1])) for q in (qa, qb)]
+            if area[0] * area[1] < 0:
+                qb = qb[::-1]
+            off_a, off_b = qa - qa.mean(0), qb - qb.mean(0)
+            qb = np.roll(qb, -min(range(120), key=lambda s: float(((off_a - np.roll(off_b, -s, 0)) ** 2).sum())), 0)
+        out.append((qa, qb, closed))
+    return tuple(out)
+
+
+def morph_path(a: str, b: str, u: float) -> str:
+    """SVG path between two shapes; exactly ``a`` at 0 and ``b`` at 1."""
+    if u <= 0 or a == b:
+        return a
+    if u == 1:
+        return b
+    parts = []
+    for pa, pb, closed in _morph_rings(a, b):
+        pts = pa + (pb - pa) * u
+        parts.append("M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + (" Z" if closed else ""))
+    return " ".join(parts)
+
+
 def parse_ease(spec: Any) -> tuple:
     """Normalise an easing spec to ("step",), ("bezier", x1, y1, x2, y2) or ("ease", style, direction).
 
@@ -99,6 +173,15 @@ def parse_ease(spec: Any) -> tuple:
         if not (0 <= x1 <= 1 and 0 <= x2 <= 1):
             raise ValueError("cubic-bezier x1 and x2 must be between 0 and 1")
         return ("bezier", x1, y1, x2, y2)
+    if isinstance(spec, dict):
+        own = spec.get("spring", spec)
+        unknown = set(own) - {"stiffness", "damping", "mass", "velocity"} if isinstance(own, dict) else {"spring"}
+        if unknown:
+            raise ValueError('a spring ease is {"spring": {"stiffness": 180, "damping": 14, "mass": 1, "velocity": 0}}')
+        k, d, m, v = (float(own.get(n, dv)) for n, dv in (("stiffness", 180), ("damping", 14), ("mass", 1), ("velocity", 0)))
+        if k <= 0 or d <= 0 or m <= 0:
+            raise ValueError("spring stiffness, damping and mass must be above 0")
+        return ("spring", k, d, m, v)
     text = re.sub(r"(?<=[a-z])(?=[A-Z])", "-", str(spec)).lower()
     tokens = [t for t in re.split(r"[^a-z]+", text) if t]
     joined = "".join(tokens)
@@ -138,6 +221,8 @@ def ease_name(spec: Any) -> str:
         return "step"
     if parsed[0] == "bezier":
         return "cubic-bezier(" + ", ".join(f"{v:g}" for v in parsed[1:]) + ")"
+    if parsed[0] == "spring":
+        return "spring(" + ", ".join(f"{n} {v:g}" for n, v in zip(("stiffness", "damping", "mass", "velocity"), parsed[1:])) + ")"
     return "linear" if parsed[1] == "linear" else f"{parsed[1]}-{parsed[2]}"
 
 
@@ -159,6 +244,8 @@ def ease(spec: Any, t: float) -> float:
                 hi = s
         s = (lo + hi) / 2
         return 3 * (1 - s) ** 2 * s * y1 + 3 * (1 - s) * s * s * y2 + s ** 3
+    if parsed[0] == "spring":
+        return _spring(parsed[1:], t)
     _, style, direction = parsed
     if direction == "in":
         return _ease_in(style, t)
@@ -233,6 +320,8 @@ def sample_track(track: dict, t: float, colors: dict) -> Any:
         if a["t"] <= t <= b["t"]:
             span = b["t"] - a["t"]
             u = 1.0 if span <= 0 else ease(b.get("ease"), (t - a["t"]) / span)
+            if track["property"] == "d":
+                return morph_path(str(a["value"]), str(b["value"]), u)
             return lerp_value(a["value"], b["value"], u, colors, _is_color_property(track["property"]))
     return keys[-1]["value"]
 
@@ -271,7 +360,7 @@ def track_targets(canvas: dict, target: str) -> list[dict]:
     """Elements addressed by a track target: an element id, 'group:<name>' or 'layer:<name>'."""
     if target.startswith("group:"):
         name = target.split(":", 1)[1]
-        return [e for e in canvas["elements"] if e.get("group") == name]
+        return [e for e in canvas["elements"] if e.get("group") == name or str(e.get("group") or "").startswith(f"{name}/")]
     if target.startswith("layer:"):
         name = target.split(":", 1)[1]
         named = {l["name"] for l in canvas.get("layers") or []}

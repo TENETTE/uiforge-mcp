@@ -18,13 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from .fonts import FontLibrary
-from .render import Renderer, shift_element
+from .keys import element_problems
+from .render import Renderer, TextLayout, resolve_style, shift_element
 
 _log = logging.getLogger("uiforge_mcp.store")
 
 ELEMENT_TYPES = ("rect", "ellipse", "polygon", "line", "path", "text", "image", "arc", "ticks", "instance",
                  "boolean", "input", "scroll", "slider", "toggle", "dropdown")
-MAX_CANVAS = 8192
+MAX_CANVAS = 16384
 MAX_UNDO = 40
 MAX_VERSIONS = 30
 
@@ -115,6 +116,12 @@ def slugify(name: str, fallback: str = "canvas") -> str:
     return slug or fallback
 
 
+def in_group(el: dict, name: str) -> bool:
+    """Groups nest by path: "panel" also holds "panel/header" and "panel/header/icon"."""
+    own = str(el.get("group") or "")
+    return own == name or own.startswith(f"{name}/")
+
+
 class Store:
     def __init__(self, workspace: Path | None = None, persist: bool = True):
         self.workspace = Path(workspace) if workspace else default_workspace()
@@ -131,6 +138,7 @@ class Store:
         self.canvases: dict[str, dict] = {}
         self.theme: dict[str, dict] = {"colors": {}, "styles": {}}
         self.strings: dict = {"default": None, "tables": {}}
+        self.library: dict[str, dict] = {}  # components, frames, styles and icons defined in this project
         self._undo: dict[str, list[dict]] = {}
         self._redo: dict[str, list[dict]] = {}
         self._version_mem: dict[str, tuple[int, dict]] = {}
@@ -192,6 +200,7 @@ class Store:
             return False
         changed = False
         with self._lock:
+            changed = self._load_library()
             strings_file = self.workspace / "strings.json"
             sf = self._stamp(strings_file)
             if sf and self._disk_stamps.get(str(strings_file)) != sf:
@@ -256,6 +265,7 @@ class Store:
 
     def _load(self) -> None:
         with self._lock:
+            self._load_library()
             strings_file = self.workspace / "strings.json"
             if strings_file.is_file():
                 try:
@@ -286,6 +296,30 @@ class Store:
                         self._record_stamp(path)
                 except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                     _log.warning("Failed to load canvas %s: %s", path, exc)
+
+    def _load_library(self) -> bool:
+        """(Re)read library.json when it changed on disk."""
+        path = self.workspace / "library.json"
+        stamp = self._stamp(path)
+        if stamp is None or self._disk_stamps.get(str(path)) == stamp:
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            _log.warning("Could not load %s: %s", path, exc)
+            return False
+        if isinstance(data, dict):
+            self.library = {k: v for k, v in data.items() if isinstance(v, dict)}
+            self._disk_stamps[str(path)] = stamp
+        return True
+
+    def save_library(self) -> None:
+        with self._lock:
+            if self.persist:
+                path = self.workspace / "library.json"
+                self._atomic_write(path, json.dumps(self.library, ensure_ascii=False, indent=1, sort_keys=True))
+                self._record_stamp(path)
+        self._notify(None)
 
     @staticmethod
     def _atomic_write(path: Path, text: str) -> None:
@@ -318,6 +352,7 @@ class Store:
             if any(isinstance(e.get("layout"), dict) for e in canvas.get("elements", [])):
                 from .autolayout import reflow
                 reflow(self, canvas)
+            self._share_fit(canvas)
             if self.persist:
                 path = self.projects_dir / f"{canvas['id']}.json"
                 self._atomic_write(path, json.dumps(canvas, ensure_ascii=False, indent=1, sort_keys=True))
@@ -544,10 +579,16 @@ class Store:
             redo = self._redo.setdefault(canvas["id"], [])
             redo.append(copy.deepcopy(canvas))
             del redo[:-MAX_UNDO]
-            canvas.clear()
-            canvas.update(previous)
-            self.save_canvas(canvas)
+            self._go_back(canvas, previous)
             return True
+
+    def _go_back(self, canvas: dict, snapshot: dict) -> None:
+        notes = canvas.get("notes")  # comments are a conversation, not part of the drawing's history
+        canvas.clear()
+        canvas.update(snapshot)
+        if notes is not None:
+            canvas["notes"] = notes
+        self.save_canvas(canvas)
 
     def redo(self, canvas: dict) -> bool:
         with self._lock:
@@ -558,9 +599,7 @@ class Store:
             undo_stack = self._undo.setdefault(canvas["id"], [])
             undo_stack.append(copy.deepcopy(canvas))
             del undo_stack[:-MAX_UNDO]
-            canvas.clear()
-            canvas.update(nxt)
-            self.save_canvas(canvas)
+            self._go_back(canvas, nxt)
             return True
 
     def drop_checkpoint(self, canvas: dict) -> None:
@@ -571,6 +610,32 @@ class Store:
                 canvas.clear()
                 canvas.update(previous)
 
+
+    def language_of(self, canvas: dict) -> str | None:
+        """The canvas' language: set explicitly, the default string table, or Turkish recognised by its letters."""
+        lang = canvas.get("language") or self.strings.get("default") or canvas.get("_lang")
+        if not lang and any(ch in str(e.get(k) or "") for e in canvas["elements"]
+                            for k in ("text", "label", "placeholder", "options", "items") for ch in "ğĞşŞıİ"):
+            lang = "tr"
+        return lang
+
+    def _share_fit(self, canvas: dict) -> None:
+        """Texts of one fit_group (equal slots, a row of cards) all use the size of the tightest one."""
+        groups: dict[str, list[dict]] = {}
+        for el in canvas["elements"]:
+            if el.get("type") == "text":
+                el.pop("_fit_size", None)
+                if el.get("fit_group"):
+                    groups.setdefault(str(el["fit_group"]), []).append(el)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            r = self.renderer(canvas)
+            sizes = [TextLayout(e, resolve_style(e.get("style"), self.theme), self.fonts, 4.0, r.text_of(e),
+                                r.text_lang(e)).size for e in members]
+            for el, size in zip(members, sizes):
+                if size > min(sizes) + 0.01:
+                    el["_fit_size"] = round(min(sizes), 3)
 
     def renderer(self, canvas: dict, scale: float = 1.0, state: str | None = None,
                  language: str | None = None) -> Renderer:
@@ -619,7 +684,7 @@ class Store:
         if ids:
             return [self.find(canvas, i) for i in ids]
         if group:
-            found = [e for e in canvas["elements"] if e.get("group") == group]
+            found = [e for e in canvas["elements"] if in_group(e, group)]
             if not found:
                 groups = ", ".join(sorted({e["group"] for e in canvas["elements"] if e.get("group")})) or "(none)"
                 raise ValueError(f"No elements in group '{group}'. Groups: {groups}")
@@ -645,7 +710,7 @@ class Store:
         scale = min(1.0, 256.0 / max(canvas["width"], canvas["height"]))
         r = self.renderer(canvas, max(scale, 0.05))
         r.render_element(el)
-        return r.warnings
+        return element_problems(el) + r.warnings
 
     def _validate_clip(self, canvas: dict, el: dict) -> None:
         clip_id = el.get("clip")
@@ -688,13 +753,37 @@ class Store:
         if isinstance(canvas.get("interactions"), list):
             canvas["interactions"] = [ix for ix in canvas["interactions"] if ix.get("id") not in ids]
 
+    def _widget_look(self, etype: str, props: dict) -> dict:
+        """Colours of a new form widget from the theme's tokens; without a theme the renderer's own apply."""
+        colors = self.theme.get("colors") or {}
+        if etype not in ("input", "dropdown", "slider", "toggle", "scroll") or not {"text", "surface"} <= set(colors):
+            return {}
+        style = props.get("style")
+        main = "$primary" if "primary" in colors else "$text"
+        muted = "$muted" if "muted" in colors else "$text@0.7"
+        look = {
+            "input": {"text_color": "$text", "placeholder_color": muted, "label_color": "$text"},
+            "dropdown": {"text_color": "$text", "placeholder_color": muted, "label_color": "$text"},
+            "slider": {"track_color": "$text@0.18", "fill_color": main, "thumb_color": "#ffffff", "text_color": "$text"},
+            "toggle": {"on_color": "$success" if "success" in colors else main, "off_color": "$text@0.28",
+                       "text_color": "$text"},
+            "scroll": {"item_fill": "$text@0.06", "item_color": "$text", "subtitle_color": muted,
+                       "scrollbar_color": "$text@0.4", "scrollbar_track": "$text@0.08"},
+        }[etype]
+        if etype in ("input", "dropdown", "scroll") and not isinstance(style, str):
+            style = style or {}
+            if "use" not in style and "material" not in style:
+                edge = {"color": "$text@0.28", "width": 1.25, "align": "inside"}
+                look["style"] = props["style"] = {"fill": "$surface", "stroke": edge, **style}
+        return look
+
     def add_element(self, canvas: dict, etype: str, props: dict, checkpoint: bool = True, *, _save: bool = True) -> tuple[dict, list[str]]:
         with self._lock:
             if etype not in ELEMENT_TYPES:
                 raise ValueError(f"Unknown element type '{etype}'. Types: {', '.join(ELEMENT_TYPES)}")
             props = {k: v for k, v in props.items() if v is not None}
             el = {"id": self._new_id(canvas, etype, props.pop("id", None)), "type": etype}
-            el.update(props)
+            el.update({**self._widget_look(etype, props), **props})
             if el.get("clip"):
                 self._validate_clip(canvas, el)
             if el.get("layer"):
@@ -1165,11 +1254,15 @@ class Store:
             if quality is not None or style_preset is not None:
                 prof = dict(self.theme.get("profile") or {})
                 if style_preset is not None:
-                    norm_sp = profiles.normalize_style_preset(style_preset)
+                    norm_sp = profiles.normalize_style_preset(style_preset, self.library.get("styles"))
+                    prof.pop("definition", None)
                     if norm_sp:
                         prof["style_preset"] = norm_sp
+                        own = self.library.get("styles", {}).get(norm_sp)
+                        if own:
+                            prof["definition"] = {k: v for k, v in own.items() if k not in ("colors", "numbers", "styles")}
                         if apply_preset_tokens:
-                            sp_data = profiles.STYLE_PRESETS[norm_sp]
+                            sp_data = own or profiles.STYLE_PRESETS[norm_sp]
                             colors = {**copy.deepcopy(sp_data["colors"]), **(colors or {})}
                             numbers = {**copy.deepcopy(sp_data["numbers"]), **(numbers or {})}
                             styles = {**copy.deepcopy(sp_data["styles"]), **(styles or {})}

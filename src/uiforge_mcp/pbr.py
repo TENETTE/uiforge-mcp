@@ -47,6 +47,14 @@ def _aces_filmic(x: np.ndarray) -> np.ndarray:
     return np.clip((x * (a * x + b)) / (x * (c * x + d) + e), np.float32(0.0), np.float32(1.0))
 
 
+def _tone(lit: np.ndarray, metallic: np.ndarray) -> np.ndarray:
+    """Tone mapping that keeps a metal's own colour in its highlights: per channel, bright gold clips to white.
+    gpu_wgpu.py holds the same formula."""
+    toned = _aces_filmic(lit)
+    peak = np.maximum(lit.max(-1, keepdims=True), np.float32(1e-5))
+    return toned + (lit / peak * _aces_filmic(peak * np.float32(0.6)) - toned) * np.float32(0.65) * metallic[..., None]
+
+
 def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
     e0 = np.float32(edge0) if not isinstance(edge0, np.ndarray) else edge0
     e1 = np.float32(edge1) if not isinstance(edge1, np.ndarray) else edge1
@@ -686,7 +694,8 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
             erx = r_along * tx * stretch + r_across * bx_
             ery = r_along * ty * stretch + r_across * by_
         env_spec = _sample_ibl(erx, ery, erz, rough)
-        f_ibl = f0 + (np.maximum(np.float32(1.0) - rough[..., None], f0) - f0) * np.power(np.float32(1.0) - ndv, np.float32(5.0))[..., None]
+        # steep bevels of thin metal mouldings are seen edge-on, where a full Fresnel term mirrors plain white
+        f_ibl = f0 + (np.maximum(np.float32(1.0) - rough[..., None], f0) - f0) * (np.float32(1.0) - np.float32(0.9) * metallic[..., None]) * np.power(np.float32(1.0) - ndv, np.float32(5.0))[..., None]
         spec_ibl = env_spec * f_ibl * (np.float32(0.88) + np.float32(0.32) * metallic[..., None])
         diff_ibl = (np.float32(1.0) - f_ibl) * (np.float32(1.0) - metallic)[..., None] * albedo_lin * np.array([0.36, 0.38, 0.43], dtype=np.float32)
         color = color + (spec_ibl + diff_ibl) * np.float32(env_str) * ao[..., None]
@@ -735,7 +744,7 @@ def shade_pbr(fill_img: Image.Image, shape_mask: Image.Image, spec: dict[str, An
 
     color = color + f["emissive_lin"]
 
-    srgb = _linear_to_srgb(_aces_filmic(color * np.float32(exposure))) * np.float32(255.0)
+    srgb = _linear_to_srgb(_tone(color * np.float32(exposure), metallic)) * np.float32(255.0)
     out = np.empty((h, w, 4), dtype=np.uint8)
     out[..., :3] = np.clip(srgb + np.float32(0.5), 0, 255).astype(np.uint8)
     out[..., 3] = np.clip(fill_a * np.float32(255.0) + np.float32(0.5), 0, 255).astype(np.uint8)

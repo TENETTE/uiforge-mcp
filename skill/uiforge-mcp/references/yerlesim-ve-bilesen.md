@@ -16,6 +16,12 @@
 - **Veri ve canlı bağlama:** yazıda `{yer_tutucu}` ve dinamik özellikler için `set_binding(canvas, data={"hp": 75, "max_hp": 100}, target="hp_bar", property="width", expr="clamp(hp / max_hp, 0, 1) * 240")`. Farklı değerleri `preview(canvas, data={"hp": 15})` ile dene; Web/React ve motor controller'larına otomatik aktarılır. Şablondan onlarca kart üretmek için `generate_from_template(template, rows)`. Dil tabloları `set_strings`; her çıktı `language` alır.
 - **Canlı izleme:** Kullanıcı çizimi tarayıcıda canlı görmek isterse `live_preview("start")` yerel (`127.0.0.1`) otomatik yenilenen önizleme stüdyosu açar.
 
+- **Grafik ve tablo:** `add_chart(kind="line" | "area" | "bar" | "donut" | "spark")` ve `add_table` ekseni, etiketi ve sağa hizalı sayıları gerçek veriden hesaplar; veri uydurma.
+- **Canlı liste:** `add_scroll(bind="canta")` satırları `set_binding(data={"canta": [...]})` içinden alır; web'de veri değişince liste yenilenir.
+- **İç içe grup:** `group: "panel/baslik"` hem kendi başına hem `panel` ile birlikte seçilir; `transform_elements(group="panel", scale=..., rotate=...)` hepsini tek parça büyütür / döndürür.
+- **Telefon sürümü:** `duplicate_canvas` + `resize_canvas(kopya, 390, reflow=true)` satırları alta sarar, geniş parçaları doldurur.
+- **Var olan sayfa:** `import_html(dosya.html, canvas)` tarayıcının hesapladığı yerleşimi düzenlenebilir canvasa çevirir.
+
 ## Şekil gereçleri
 
 - **Boolean (`boolean_elements`):** birleştir / çıkar / kesiştir / dışla; sonuç tek, gerçek bir vektör şekildir, kontur ve gölge kesilen kenarı izler. Çentikli panel, hilal, anahtar deliği, dişli için `erase` yerine bunu kullan; işlem sonradan `update_element(id, {"op": ...})` ile değişir.
@@ -38,6 +44,7 @@
 
 - `anchor: "center"` büyük harf yüksekliğine göre ortalar; butonda optik olarak tam ortada durur. Butonlarda `trim: true` kutuyu harflere sıkı oturtur.
 - Taşmayı önle: `max_width` satır kırar, `max_lines` "..." ile keser (oyuncu ve eşya adı), `fit_width` boyu küçültür. Kutuyu %30 fazla yazıya göre tasarla.
+- Tek satırda farklı biçim ya da ikon için `add_rich_text(spans=[{"text":"Hasar "},{"text":"+42","weight":700,"color":"$success"},{"icon":"sword"}])`. Yan yana eşit parçalarda yazılar aynı boyda kalsın diye `fit_group` ver.
 - Rakamlar zıplamasın: skor, süre, sayaçta `features: ["tnum"]`. Küçük büyük harf için `case: "small-caps"` (font desteklemezse uyarı gelir).
 - Türkçe büyük harf için `case: "tr-upper"` (i → İ doğru). Uzun metinde `list: "bullet" | "number"`, `paragraph_spacing`, `indent`. Eski fiyat `decoration: "strikethrough"`.
 - Rozet ve amblemde `arc` (çember üstünde), serbest eğri için `path: {"d": ...}`. Yazıyı şekle çevirmek (logo, efektli başlık) için `path_ops(action="flatten")`.

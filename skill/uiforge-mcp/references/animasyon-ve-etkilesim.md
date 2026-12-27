@@ -13,6 +13,9 @@ Hazır animasyon yok: hangi özelliğin ne zaman, hangi değere, hangi ivmeyle g
 - Taşma `back-out`; doğal yaylanma `spring-out`. Stilize tarzda belirgin, gerçekçi tarzda yok ya da çok kısa.
 - `elastic-out`, `bounce-out` yalnızca cartoon / arcade. Döngüler `sine-in-out`, sabit hızla dönen şeyler `linear`.
 
+- Kendi yayın: `{"spring": {"stiffness": 180, "damping": 12}}`; `damping` azaldıkça daha uzun salınır.
+- Şekil dönüşümü: bir path'in `d` özelliğini iki SVG yolu arasında keyframe'le (menü → çarpı, oynat → duraklat).
+
 **Kurallar:**
 - 1 ana hareket + en fazla 1-2 destek (opaklık, glow). Her şey aynı anda oynamaz.
 - Sıralı giriş: grup hedefinde `stagger: 0.05-0.08`.
@@ -48,5 +51,6 @@ Animasyonlar ve durumlar tek başına sadece görünüştür; ne zaman oynayacak
 - **id:** eleman, `"group:ad"` ya da `"canvas"` (load / key / end için).
 - **trigger:** `load`, `hover`, `leave`, `press`, `release`, `click`, `key:Escape` gibi tuşlar, `end:<animasyon>` (zincirleme).
 - **action:** `play` / `stop` (animasyon; bir kural oynatınca o animasyon kendiliğinden başlamaz), `set_state` / `clear_state` / `toggle_state` (`set_state` ile tanımlanmış görünüş: selected, open, muted...), `set_data` (`data={...}` ile canlı veri güncelleme), `reset_data` (varsayılan verilere sıfırlama), `navigate` / `overlay` (başka canvas), `back`, `url`. `delay` saniye.
+- **Mantık:** `data` içinde `=` ile başlayan değer hesaplanır (`{"hp": "=max(hp - 10, 0)"}`), `when="altin >= 50"` koşuldur; `timer:2` ve `change:hp` tetikleyicileri zamana ve veriye tepki verir.
 - **Tipik buton:** hover → play `hover_in`; leave → play `hover_out`; press → set_state `pressed`; release → clear_state `pressed`; click → navigate `settings`, delay 0.15; sıfırlama butonu → `reset_data`. Sekme / onay kutusu: click → toggle_state. Açılış: canvas load → play `intro`, `end:intro` → play `idle`.
 - Tarayıcıda dene: `export_web` klasöründeki index.html. Motor çıktılarında (`export_screen` / `export_project`) kurallar ve binding'ler otomatik controller betiğine (`*_controller.gd`, `*Controller.cs`, `*.client.luau`) derlenir; özel motorlarda `export_animation(format="json")` içindeki `interactions` listesini kullan.

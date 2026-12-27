@@ -52,10 +52,13 @@ def set_pin(canvas: str, x: str = "left", y: str = "top", ids: list[str] | None 
 
 
 @tool
-def resize_canvas(canvas: str, width: int | None = None, height: int | None = None, preset: str | None = None):
+def resize_canvas(canvas: str, width: int | None = None, height: int | None = None, preset: str | None = None,
+                  reflow: bool = False):
     """Change the canvas size and move / stretch every element by its pin (set_pin; default left-top),
     the way the screen will behave in the engine. Use it to adapt a 1920x1080 HUD to 21:9, 16:10 or a
-    phone. Undo restores the previous layout. For a look without changing anything use preview_resolutions."""
+    phone. Undo restores the previous layout. For a look without changing anything use preview_resolutions.
+    reflow=true makes a narrow version instead: rows wrap, containers grow, wide parts fill the width and the
+    height follows the content (height is then ignored). duplicate_canvas first to keep the wide one."""
     st = store()
     c = st.get(canvas)
     safe = None
@@ -63,11 +66,20 @@ def resize_canvas(canvas: str, width: int | None = None, height: int | None = No
         pw, ph, safe, _ = lay.preset(preset)
         width = pw if width is None else width
         height = ph if height is None else height
+    if reflow and width:
+        from .reflow import reflow as flow
+        if not 200 <= int(width) <= c["width"]:
+            raise ValueError("reflow works towards a narrower canvas of at least 200 units")
+        small = flow(st, c, float(width))
+        st.checkpoint(c)
+        c.update({k: small[k] for k in ("elements", "width", "height")})
+        st.save_canvas(c)
+        return {"canvas": c["id"], "width": c["width"], "height": c["height"]}
     if width is None or height is None:
         raise ValueError("give width and height, or a preset")
     iw, ih = int(width), int(height)
-    if not (1 <= iw <= 8192 and 1 <= ih <= 8192):
-        raise ValueError("width and height must be between 1 and 8192")
+    if not (1 <= iw <= 16384 and 1 <= ih <= 16384):
+        raise ValueError("width and height must be between 1 and 16384")
     r = st.renderer(c)
     st.checkpoint(c)
     try:
@@ -118,8 +130,8 @@ def preview_resolutions(canvas: str, sizes: list | None = None, cell: int = 480,
             if not isinstance(item, (list, tuple)) or len(item) != 2:
                 raise ValueError(f"each size must be a preset name or [width, height] (got {item!r})")
             w, h = int(item[0]), int(item[1])
-            if not (1 <= w <= 8192 and 1 <= h <= 8192):
-                raise ValueError(f"size dimensions must be between 1 and 8192 (got {w}x{h})")
+            if not (1 <= w <= 16384 and 1 <= h <= 16384):
+                raise ValueError(f"size dimensions must be between 1 and 16384 (got {w}x{h})")
             label = f"{w}x{h}"
         copy_c, warn = lay.resized_copy(c, r, w, h)
         if safe and any(safe):

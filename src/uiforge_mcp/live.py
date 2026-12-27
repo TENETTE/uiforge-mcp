@@ -327,6 +327,9 @@ class LocalHandler(BaseHTTPRequestHandler):
         loopback = ("127.0.0.1", "localhost", "::1")
         bound = self.server.server_address[0]
         if (bound in loopback and name not in loopback) or (origin is not None and urlparse(origin).netloc != host):
+            size = self.headers.get("Content-Length", "0")
+            if size.isdigit() and int(size) <= 1_000_000:
+                self.rfile.read(int(size))  # unread bytes would reset the connection before the 403 arrives
             self.send_error(403, "Cross-origin request refused")
             return False
         return True

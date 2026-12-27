@@ -117,10 +117,10 @@ Albedo, Tangent Normal (OpenGL `+Y` & DirectX `-Y`), Roughness, Metallic, AO, He
 
 ---
 
-## All 108 Core Operations & MCP Capabilities
+## All 121 Core Operations & MCP Capabilities
 
 <details>
-<summary><strong>Expand complete operation index (108 tools + 2 SEP-1865 app tools, 5 Resources, 3 Prompts)</strong></summary>
+<summary><strong>Expand complete operation index (121 tools + 2 SEP-1865 app tools, 5 Resources, 3 Prompts)</strong></summary>
 
 | Group | Operations / Tools |
 | --- | --- |

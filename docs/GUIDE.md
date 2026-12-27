@@ -67,7 +67,7 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 
 ---
 
-## 5. Araç Kataloğu (108 Modele Açık + 2 Uygulama İçi Araç)
+## 5. Araç Kataloğu (121 Modele Açık + 2 Uygulama İçi Araç)
 
 | Grup | Araçlar |
 | --- | --- |

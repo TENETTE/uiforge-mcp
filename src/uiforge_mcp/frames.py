@@ -11,6 +11,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from .colors import parse_color
+from .materials import _MATERIALS
+
 FRAME_PRESETS = (
     "rpg_gold",
     "royal_ornate",
@@ -40,21 +43,42 @@ def _bracket_path(x: float, y: float, dx: float, dy: float, arm: float, thick: f
 
 
 def _filigree_corner_path(cx: float, cy: float, dx: float, dy: float, s: float) -> str:
-    """Symmetrical baroque/RPG corner filigree flourish built from smooth cubic Beziers."""
+    """Symmetrical corner cartouche: a pointed plate with two concave steps, mirrored on the diagonal."""
     def p(u: float, v: float) -> str:
         return f"{cx + dx * u * s:.2f} {cy + dy * v * s:.2f}"
 
     return (
-        f"M {p(-0.18, -0.18)} "
-        f"C {p(0.22, -0.26)}, {p(0.68, -0.16)}, {p(1.18, 0.04)} "
-        f"C {p(0.92, 0.14)}, {p(0.64, 0.08)}, {p(0.46, 0.19)} "
-        f"C {p(0.58, 0.30)}, {p(0.76, 0.25)}, {p(0.70, 0.42)} "
-        f"C {p(0.62, 0.56)}, {p(0.36, 0.48)}, {p(0.30, 0.30)} "
-        f"C {p(0.48, 0.36)}, {p(0.56, 0.62)}, {p(0.42, 0.70)} "
-        f"C {p(0.25, 0.76)}, {p(0.30, 0.58)}, {p(0.19, 0.46)} "
-        f"C {p(0.08, 0.64)}, {p(0.14, 0.92)}, {p(0.04, 1.18)} "
-        f"C {p(-0.16, 0.68)}, {p(-0.26, 0.22)}, {p(-0.18, -0.18)} Z"
+        f"M {p(-0.16, -0.16)} L {p(1.18, -0.16)} "
+        f"C {p(1.02, 0.03)}, {p(0.80, 0.06)}, {p(0.62, 0.08)} C {p(0.66, 0.24)}, {p(0.52, 0.32)}, {p(0.42, 0.24)} "
+        f"C {p(0.40, 0.36)}, {p(0.36, 0.40)}, {p(0.24, 0.42)} C {p(0.32, 0.52)}, {p(0.24, 0.66)}, {p(0.08, 0.62)} "
+        f"C {p(0.06, 0.80)}, {p(0.03, 1.02)}, {p(-0.16, 1.18)} Z"
     )
+
+
+_GOLD = ["#f7dc8a", "#9a6c1c", "#ffedb3", "#7a5010", "#e7bd52", "#8a5f17", "#fbe39a", "#6e470d", "#f7dc8a"]
+
+
+_IRON: dict[str, Any] = {
+    "fill": {"type": "linear", "angle": 65, "space": "oklab",
+             "stops": ["#6d747f", "#3a3f48", "#868d99", "#2f333b", "#5b616c"]},
+    "stroke": [{"color": "#0d0f13", "width": 1.2, "align": "outside"},
+               {"color": "#d5dae3@0.35", "width": 1, "align": "inside"}], "noise": 0.08}
+
+
+def _gold(material: str | None, ornament: bool = False) -> dict[str, Any]:
+    """Crisp vector gold for thin mouldings and small ornaments; an explicitly chosen material wins."""
+    name = material.get("name") if isinstance(material, dict) else material
+    if ornament and _MATERIALS.get(str(name), {}).get("pbr"):  # a material's own bevel is wider than these small shapes
+        return {"material": material, "pbr": {"bevel_size": 2.5},
+                "stroke": [{"color": "#000000@0.6", "width": 1.2, "align": "outside"}]}
+    if material:
+        return {"material": material}
+    if ornament:
+        return {"fill": {"type": "linear", "angle": 60, "stops": [[0, "#fff3c9"], [0.35, "#e3b545"], [0.62, "#a8741c"], [1, "#6a430b"]]},
+                "stroke": [{"color": "#3a2405", "width": 1.2, "align": "outside"},
+                           {"color": "#fff3c9@0.55", "width": 0.8, "align": "inside"}]}
+    return {"fill": {"type": "conic", "from": 20, "space": "oklab", "stops": _GOLD},
+            "stroke": [{"color": "#3a2405", "width": 1.2, "align": "inside"}]}
 
 
 def _winged_crest_path(cx: float, cy: float, half_w: float, h: float) -> str:
@@ -104,6 +128,19 @@ def _chevron_path(x: float, y: float, w_ch: float, h_ch: float, dir_x: float = 1
         f"M {x:.2f} {y + h_ch:.2f} L {x + sl:.2f} {y:.2f} "
         f"L {x + sl + w_ch:.2f} {y:.2f} L {x + w_ch:.2f} {y + h_ch:.2f} Z"
     )
+
+
+def _glow(*stops: tuple[float, str]) -> list[list[Any]]:
+    """Stops of a soft radial glow: eased between the colours, as straight ramps show a bright dot in the centre.
+    Lower r, g and b by the same amount for a dark bed: a changing tint turns into coloured rings in JPEG / WebP."""
+    out: list[list[Any]] = []
+    for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
+        a, b = parse_color(c0, {}), parse_color(c1, {})
+        for i in range(8):
+            t = i / 8
+            mix = [round(u + (v - u) * t * t * (3 - 2 * t)) for u, v in zip(a, b)]
+            out.append([round(p0 + (p1 - p0) * t, 4), "#{:02x}{:02x}{:02x}{:02x}".format(*mix)])
+    return [*out, list(stops[-1])]
 
 
 def _diamond_points(cx: float, cy: float, rx: float, ry: float) -> list[list[float]]:
@@ -178,23 +215,22 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
             style={"material": mat_name, "shadow": {"color": "#000000@0.65", "blur": 2.5, "dy": 1.2}})
 
     if p == "rpg_gold":
-        mat = material or "gold"
         acc = accent or "#e11d48"
         pad = max(14.0, min(22.0, min(w, h) * 0.085))
         fil_s = min(max(18.0, min(32.0, min(w, h) * 0.145)), min(w, h) * 0.34)
         add("rect", "outer", x=x, y=y, width=w, height=h, radius=12,
-            style={"material": mat,
+            style={**_gold(material),
                    "shadow": [{"color": "#000000@0.72", "blur": 26, "dy": 12},
                               {"color": "#000000@0.55", "blur": 5, "dy": 2}]})
         add("rect", "step_groove", x=x + 5, y=y + 5, width=w - 10, height=h - 10, radius=9,
             style={"fill": "#191108", "stroke": {"color": "#452c0c@0.9", "width": 1.5, "align": "inside"}})
         add("rect", "inner_bezel", x=x + 8, y=y + 8, width=w - 16, height=h - 16, radius=7,
-            style={"material": "hammered_gold" if mat == "gold" else mat,
+            style={**_gold(material),
                    "inner_shadow": {"color": "#000000@0.55", "blur": 4, "dy": 1}})
         if w > 30 and h > 30:
             add("rect", "recess", x=x + 13, y=y + 13, width=w - 26, height=h - 26, radius=5,
                 style={"fill": {"type": "radial", "cx": 0.5, "cy": 0.32, "r": 0.88,
-                                "stops": [[0, "#241d31"], [0.65, "#14101e"], [1, "#09070f"]]},
+                                "stops": _glow((0, "#241d31"), (1, "#0e071b"))},
                        "stroke": {"color": "#2d1d0c@0.9", "width": 2, "align": "inside"},
                        "inner_shadow": {"color": "#000000@0.9", "blur": 18, "dy": 5}})
         if w > 40 and h > 40:
@@ -204,21 +240,21 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
             for ci, (cx, cy, dx, dy) in enumerate(((x + 4, y + 4, 1, 1), (x + w - 4, y + 4, -1, 1),
                                                    (x + 4, y + h - 4, 1, -1), (x + w - 4, y + h - 4, -1, -1))):
                 add("path", f"filigree_{ci}", d=_filigree_corner_path(cx, cy, dx, dy, fil_s),
-                    style={"material": mat, "shadow": {"color": "#000000@0.75", "blur": 5, "dy": 2.5}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.75", "blur": 5, "dy": 2.5}})
                 add("ellipse", f"corner_boss_{ci}", cx=cx + dx * 6.5, cy=cy + dy * 6.5, rx=3.6, ry=3.6,
-                    style={"material": {"name": "gem", "color": acc},
+                    style={"fill": {"type": "radial", "cx": 0.38, "cy": 0.3, "r": 0.85, "stops": [[0, "#ffffff"], [0.22, acc], [1, "#0b0716"]]}, "stroke": {"color": "#2a1804", "width": 1.2, "align": "outside"},
                            "shadow": {"color": "#000000@0.65", "blur": 3, "dy": 1}})
             if w >= 90:
                 crest_w = min(max(24.0, min(46.0, w * 0.16)), max(12.0, w * 0.32))
                 add("path", "crest_wings", d=_winged_crest_path(x + w * 0.5, y + 4, crest_w, min(12.5, h * 0.24)),
-                    style={"material": mat, "shadow": {"color": "#000000@0.75", "blur": 6, "dy": 3}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.75", "blur": 6, "dy": 3}})
                 add("polygon", "crest_gem", points=_diamond_points(x + w * 0.5, y + 4, 8.5, 6.5),
-                    style={"material": {"name": "gem", "color": acc}})
+                    style={"fill": {"type": "radial", "cx": 0.38, "cy": 0.3, "r": 0.85, "stops": [[0, "#ffffff"], [0.22, acc], [1, "#0b0716"]]}, "stroke": {"color": "#2a1804", "width": 1.2, "align": "outside"}})
                 add("path", "bot_finial", d=_fleur_finial_path(x + w * 0.5, y + h - 3, min(18.0, w * 0.2), 7.5, 1.0),
-                    style={"material": mat, "shadow": {"color": "#000000@0.65", "blur": 4, "dy": 2}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.65", "blur": 4, "dy": 2}})
         if orn in ("rivets",):
             for ri, (rx, ry) in enumerate(_rivet_ring(x, y, w, h, 14.0, 44.0)):
-                add_rivet(f"rivet_{ri}", rx, ry, 3.0, mat)
+                add_rivet(f"rivet_{ri}", rx, ry, 3.0, material or "gold")
         inner = _clamp_inner(x, y, w, h, x + pad + 10, y + pad + (34 if title else 10),
                              w - (pad + 10) * 2, h - (pad + 10) * 2 - (24 if title else 0))
         if title:
@@ -234,21 +270,22 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
                 style={"shadow": {"color": "#000000@0.9", "blur": 4, "dy": 2}})
 
     elif p == "royal_ornate":
-        mat = material or "hammered_gold"
         acc = accent or "#3b82f6"
         fil_s = min(max(22.0, min(38.0, min(w, h) * 0.165)), min(w, h) * 0.34)
         add("rect", "outer_plinth", x=x, y=y, width=w, height=h, radius=14,
-            style={"material": "bronze",
+            style={"fill": {"type": "conic", "from": 200, "space": "oklab",
+                            "stops": ["#7a4a22", "#2e1808", "#a8703a", "#2e1808", "#7a4a22"]},
                    "shadow": [{"color": "#000000@0.78", "blur": 28, "dy": 14},
                               {"color": "#000000@0.6", "blur": 6, "dy": 2}]})
         add("rect", "molding_gold", x=x + 4, y=y + 4, width=w - 8, height=h - 8, radius=11,
-            style={"material": mat, "inner_shadow": {"color": "#000000@0.5", "blur": 4, "dy": 1}})
+            style={**_gold(material), "inner_shadow": {"color": "#000000@0.5", "blur": 4, "dy": 1}})
         if w > 26 and h > 26:
             add("rect", "inlay_channel", x=x + 11, y=y + 11, width=w - 22, height=h - 22, radius=7,
                 style={"fill": "#120c18", "stroke": {"color": "#d4af37@0.7", "width": 1.2}})
         if w > 36 and h > 36:
             add("rect", "velvet_bed", x=x + 16, y=y + 16, width=w - 32, height=h - 32, radius=5,
-                style={"material": {"name": "fabric", "color": "#1d122d"},
+                style={"fill": {"type": "radial", "cx": 0.5, "cy": 0.35, "r": 0.95,
+                                "stops": _glow((0, "#2c1f42"), (1, "#180b2e"))}, "noise": 0.05,
                        "stroke": {"color": "#000000@0.75", "width": 2, "align": "inside"},
                        "inner_shadow": {"color": "#000000@0.88", "blur": 20, "dy": 6}})
         if w > 48 and h > 48:
@@ -258,20 +295,20 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
             for ci, (cx, cy, dx, dy) in enumerate(((x + 3, y + 3, 1, 1), (x + w - 3, y + 3, -1, 1),
                                                    (x + 3, y + h - 3, 1, -1), (x + w - 3, y + h - 3, -1, -1))):
                 add("path", f"scroll_{ci}", d=_filigree_corner_path(cx, cy, dx, dy, fil_s),
-                    style={"material": "gold", "shadow": {"color": "#000000@0.8", "blur": 6, "dy": 3}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.8", "blur": 6, "dy": 3}})
                 add("polygon", f"corner_gem_{ci}", points=_diamond_points(cx + dx * 7.5, cy + dy * 7.5, 4.5, 4.5),
-                    style={"material": {"name": "gem", "color": acc}})
+                    style={"fill": {"type": "radial", "cx": 0.38, "cy": 0.3, "r": 0.85, "stops": [[0, "#ffffff"], [0.22, acc], [1, "#0b0716"]]}, "stroke": {"color": "#2a1804", "width": 1.2, "align": "outside"}})
             crest_w = min(max(30.0, min(58.0, w * 0.21)), max(14.0, w * 0.32))
             if w >= 96:
                 add("path", "crown_crest", d=_winged_crest_path(x + w * 0.5, y + 3, crest_w, min(15.0, h * 0.26)),
-                    style={"material": "gold", "shadow": {"color": "#000000@0.8", "blur": 7, "dy": 3}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.8", "blur": 7, "dy": 3}})
                 add("polygon", "crown_jewel", points=_diamond_points(x + w * 0.5, y + 3, 10.5, 7.8),
-                    style={"material": {"name": "gem", "color": acc}})
+                    style={"fill": {"type": "radial", "cx": 0.38, "cy": 0.3, "r": 0.85, "stops": [[0, "#ffffff"], [0.22, acc], [1, "#0b0716"]]}, "stroke": {"color": "#2a1804", "width": 1.2, "align": "outside"}})
                 add("path", "bot_crest", d=_fleur_finial_path(x + w * 0.5, y + h - 3, min(24.0, w * 0.22), 9.5, 1.0),
-                    style={"material": "gold", "shadow": {"color": "#000000@0.75", "blur": 5, "dy": 2}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.75", "blur": 5, "dy": 2}})
             for ri, (rx, ry) in enumerate(_rivet_ring(x, y, w, h, 14.0, 48.0, skip_top_center=crest_w + 10)):
                 add("ellipse", f"bead_{ri}", cx=rx, cy=ry, rx=2.2, ry=2.2,
-                    style={"material": "gold", "shadow": {"color": "#000000@0.65", "blur": 2, "dy": 1}})
+                    style={**_gold(material, True), "shadow": {"color": "#000000@0.65", "blur": 2, "dy": 1}})
         inner = _clamp_inner(x, y, w, h, x + 28, y + (52 if title else 28),
                              w - 56, h - (80 if title else 56))
         if title:
@@ -383,7 +420,9 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
         acc2 = "#22d3ee"
         cut = float(round(min(max(12.0, min(24.0, min(w, h) * 0.105)), min(w, h) * 0.30)))
         add("rect", "chassis", x=x, y=y, width=w, height=h, radius=cut, corner="cut",
-            style={"material": material or "carbon_twill",
+            style={**({"material": material} if material else {
+                       "fill": ["#1b2230", {"type": "carbon", "color": "#2a3242", "color2": "#161c28", "size": 5},
+                                {"type": "linear", "angle": 90, "stops": ["#ffffff@0.14", "#000000@0.3"]}]}),
                    "stroke": {"color": f"{acc2}@0.58", "width": 1.6, "align": "inside"},
                    "shadow": {"color": "#000000@0.68", "blur": 24, "dy": 11}})
         add("rect", "screen", x=x + 9, y=y + 9, width=w - 18, height=h - 18, radius=max(6.0, cut - 5), corner="cut",
@@ -435,14 +474,16 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
         mat = material or "iron"
         clasp_arm = min(max(18.0, min(32.0, min(w, h) * 0.145)), max(8.0, min(w, h) * 0.34))
         add("rect", "frame", x=x, y=y, width=w, height=h, radius=9,
-            style={"material": mat,
+            style={**({"material": material} if material else _IRON),
                    "shadow": [{"color": "#000000@0.74", "blur": 24, "dy": 11},
                               {"color": "#000000@0.55", "blur": 4, "dy": 2}]})
         add("rect", "bevel_slot", x=x + 9, y=y + 9, width=w - 18, height=h - 18, radius=6,
             style={"fill": "#090b10", "stroke": {"color": "#334155@0.55", "width": 1.2}})
         if w > 28 and h > 28:
             add("rect", "bed", x=x + 12, y=y + 12, width=w - 24, height=h - 24, radius=5,
-                style={"material": "stone",
+                style={"fill": ["#24262b", {"type": "clouds", "color": "#ffffff@0.07", "color2": "#000000@0.28", "size": 90},
+                                {"type": "radial", "cx": 0.5, "cy": 0.4, "r": 0.9, "stops": _glow((0, "#ffffff08"), (0.35, "#00000000"), (1, "#00000080"))}],
+                       "noise": 0.09,
                        "stroke": {"color": "#000000@0.75", "width": 2, "align": "inside"},
                        "inner_shadow": {"color": "#000000@0.88", "blur": 16, "dy": 5}})
         if orn in ("auto", "rivets", "brackets"):
@@ -450,7 +491,7 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
             for ci, (cx, cy, dx, dy) in enumerate(((x + 2, y + 2, 1, 1), (x + w - 2, y + 2, -1, 1),
                                                    (x + 2, y + h - 2, 1, -1), (x + w - 2, y + h - 2, -1, -1))):
                 add("path", f"clasp_{ci}", d=_iron_clasp_path(cx, cy, dx, dy, clasp_arm, band_w),
-                    style={"material": "steel", "shadow": {"color": "#000000@0.78", "blur": 4, "dy": 2}})
+                    style={**(_IRON if not material else {"material": material}), "shadow": {"color": "#000000@0.78", "blur": 4, "dy": 2}})
                 add_rivet(f"c_stud_{ci}", cx + dx * 7.5, cy + dy * 7.5, 3.5, "chrome")
             for ri, (rx, ry) in enumerate(_rivet_ring(x, y, w, h, 14.0, 56.0)):
                 add_rivet(f"stud_{ri}", rx, ry, 2.9, "steel")
@@ -497,7 +538,9 @@ def frame_operations(x: float, y: float, width: float, height: float, preset: st
             style={"fill": "#0f172a", "stroke": {"color": "#020617", "width": 4, "align": "outside"},
                    "shadow": {"color": "#000000@0.48", "blur": 14, "dy": 6}})
         add("rect", "face", x=x, y=y, width=w, height=h - 8, radius=20,
-            style={"material": {"name": material or "candy_gloss", "color": acc},
+            style={**({"material": {"name": material, "color": acc}} if material else {
+                       "fill": [acc, {"type": "linear", "angle": 90, "stops": [
+                           [0, "#ffffff@0.30"], [0.25, "#ffffff@0.05"], [0.75, "#000000@0"], [1, "#000000@0.25"]]}]}),
                    "stroke": {"color": "#020617", "width": 4, "align": "outside"}})
         if w > 32 and h > 24:
             add("rect", "gloss_bar", x=x + 14, y=y + 7, width=w - 28, height=max(6.0, min(h - 20, max(10.0, (h - 8) * 0.22))), radius=8,

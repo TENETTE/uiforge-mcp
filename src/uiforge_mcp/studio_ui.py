@@ -323,6 +323,7 @@ class StudioServer:
                                             "loop": bool(v.get("loop")), "tracks": len(v.get("tracks") or [])}
                                            for k, v in sorted((c.get("animations") or {}).items())],
                             "versions": s.list_versions(c),
+                            "notes": [n for n in c.get("notes") or [] if not n.get("done")],
                             "elements": el_rows,
                             "raw_elements": {e["id"]: e for e in c.get("elements", [])},
                         })

@@ -4,8 +4,11 @@ layout helpers (`in: "<frame>.inner_box"` and `add_stack`) for zero-math atomic 
 
 from __future__ import annotations
 
+import copy
+import json
 import math
 import re
+from functools import lru_cache
 from typing import Any
 
 from .colors import parse_color
@@ -86,9 +89,109 @@ def _mix_hex(c1: str, c2: str, t: float, theme_colors: dict | None = None) -> st
         return c1
 
 
-def _upper_keep_placeholders(text: str) -> str:
-    """Uppercase static label copy while preserving {placeholder} variable names verbatim."""
-    return re.sub(r"(\{[^{}]+\})|([^{}]+)", lambda m: m.group(1) if m.group(1) else m.group(2).upper(), str(text))
+_TURKISH = re.compile("[ğĞşŞıİ]")
+
+
+def _upper_keep_placeholders(text: str, theme: dict | None = None) -> str:
+    """Uppercase static label copy (i -> İ in Turkish) while preserving {placeholder} variable names verbatim."""
+    from .render import _tr_upper
+    lang = str((theme or {}).get("language") or ("tr" if _TURKISH.search(str(text)) else ""))
+    up = _tr_upper if lang.lower().startswith(("tr", "az")) else str.upper
+    return re.sub(r"(\{[^{}]+\})|([^{}]+)", lambda m: m.group(1) if m.group(1) else up(m.group(2)), str(text))
+
+
+def _skin(theme: dict | None, *roles: str) -> dict | None:
+    """The first of the named styles the active theme defines, e.g. {"use": "panel"}; None without one."""
+    styles = (theme or {}).get("styles") or {}
+    return next(({"use": r} for r in roles if isinstance(styles.get(r), dict)), None)
+
+
+def _tinted(theme: dict, role: str, color: str) -> dict:
+    """The theme style ``role`` with its main colour replaced (danger buttons, custom accents)."""
+    deeper = _mix_hex(color, "#000000", 0.3, theme.get("colors"))
+    out = json.loads(json.dumps(theme["styles"][role]).replace("$primary", color).replace("$accent", deeper))
+    material = out.get("material")
+    if material:
+        out["material"] = {**(material if isinstance(material, dict) else {"name": material}), "color": color}
+        out["pbr"] = {**(out.get("pbr") or {}), "roughness": 0.6}  # a strong tint needs calm highlights behind text
+    return out
+
+
+@lru_cache(maxsize=256)
+def _tones_cached(key: str, width: int, height: int) -> tuple[str, ...]:
+    import numpy as np
+
+    from .render import Renderer
+    style, theme = json.loads(key)
+    theme = {"styles": {}, "colors": {}, **theme}
+    style = {k: v for k, v in style.items() if k not in ("shadow", "glow")}
+    probe = {"id": "_", "width": width, "height": height, "background": theme["colors"].get("bg") or "#0b0f17",
+             "profile": theme.get("profile"), "elements": [
+                 {"id": "r", "type": "rect", "x": 0, "y": 0, "width": width, "height": height, "style": style}]}
+    img = Renderer(probe, theme, None).render(include_background=True).convert("RGB")
+    img = img.crop((width // 12, height // 5, width - width // 12, height - height // 5))
+    px = np.asarray(img, dtype=np.float32).reshape(-1, 3)
+    order = np.argsort(px @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32))
+    cut = max(1, len(px) // 5)
+    parts = (px[order[:cut]], px[order[-cut:]], px)
+    return tuple("#%02x%02x%02x" % tuple(int(v) for v in part.mean(0)) for part in parts)
+
+
+def _tones(theme: dict, style: dict, width: float = 96, height: float = 40) -> tuple[str, ...]:
+    """Darkest, brightest and average colour of a painted surface, whatever its fill or material is."""
+    if "use" in style:
+        style = {**copy.deepcopy(theme["styles"][style["use"]]), **{k: v for k, v in style.items() if k != "use"}}
+    parts = {k: theme[k] for k in ("styles", "colors", "materials", "numbers", "environment", "profile") if theme.get(k)}
+    return _tones_cached(json.dumps([style, parts], sort_keys=True, default=str), max(8, round(width)), max(8, round(height)))
+
+
+def _ink_on(tones: tuple[str, ...], preferred: str, tc: dict, min_ratio: float = 5.2) -> str:
+    """``preferred`` when it is readable on every tone, else the plain ink with the best worst case."""
+    def worst(ink: str) -> float:
+        return min(_wcag_ratio(ink, tone, tc) for tone in tones)
+
+    if worst(preferred) >= min_ratio:
+        return preferred
+    return max(("#f8fafc", "#060b14"), key=worst)
+
+
+def _corner_of(theme: dict | None, sp: str) -> str:
+    own = (((theme or {}).get("profile") or {}).get("definition") or {}).get("corner")
+    return own or ("cut" if sp in ("scifi", "realistic") else "round")
+
+
+def _radius_of(theme: dict | None, height: float, fallback: float) -> float:
+    """Theme radius-md, never rounder than a pill."""
+    value = ((theme or {}).get("numbers") or {}).get("radius-md")
+    return fallback if value is None else round(min(float(value), height / 2))
+
+
+def _panel(theme: dict, roles: tuple[str, ...], edge: str | None = None) -> dict:
+    """Surface of a small part (slot, card, secondary button) in the theme's panel style, scaled down."""
+    out = _skin(theme, *roles)
+    base = theme["styles"][out["use"]]
+    if edge:
+        stroke = base.get("stroke")
+        stroke = stroke if isinstance(stroke, dict) else {"width": 1.5, "align": "inside"}
+        out["stroke"] = {**stroke, "color": edge, "width": max(1.5, float(stroke.get("width") or 1.5))}
+    shadow = base.get("shadow")
+    if isinstance(shadow, dict) and float(shadow.get("blur") or 0) > 12:
+        out["shadow"] = {**shadow, "blur": 10, "dy": 3}
+    return out
+
+
+def _chip(theme: dict | None, tc: dict, edge: str) -> tuple[dict, str]:
+    """Style and ink of a small badge or keycap."""
+    if _skin(theme, "panel") and "bg" in tc:
+        return ({"fill": "$bg", "stroke": {"color": edge, "width": 1, "align": "inside"}},
+                _safe_fg(_tok(tc, "text", "#f8fafc"), "$bg", tc))
+    return {"fill": "#090d16@0.92", "stroke": {"color": edge, "width": 1, "align": "inside"}}, "#f8fafc"
+
+
+def _number_font(theme: dict | None, sp: str) -> str:
+    """Technical styles read numbers in a mono face, the others keep their own voice."""
+    return "JetBrains Mono" if sp in ("scifi", "realistic", "web_saas") or not _skin(theme, "body") else (
+        _theme_font(theme, "body", sp))
 
 
 def _tok(tc: dict, key: str, fallback: str) -> str:
@@ -153,7 +256,7 @@ def button_operations(
     tc = theme_colors or {}
 
     if corner is None:
-        eff_corner = "cut" if sp in ("scifi", "realistic") else "round"
+        eff_corner = _corner_of(theme, sp)
     else:
         eff_corner = str(corner).lower()
     if radius is None:
@@ -162,6 +265,8 @@ def button_operations(
         )
     else:
         eff_rad = round(float(radius))
+    if radius is None:
+        eff_rad = _radius_of(theme, ih, eff_rad)
 
     acc_ref = accent or (
         _tok(tc, "danger", "#be123c") if var == "danger" else
@@ -242,6 +347,21 @@ def button_operations(
     if sp == "cartoon" or sp == "kids":
         body_style["stroke"] = {"color": "#020617", "width": 3, "align": "outside"}
 
+    # A theme that says what a button or panel looks like decides; the look above is only the fallback.
+    skinned = var != "ghost" and bool(_skin(theme, "button" if var != "secondary" else "panel"))
+    if skinned:
+        if var == "secondary":
+            body_style = _panel(theme, ("button_secondary", "panel"), _with_alpha(acc_ref, 0.62))
+        elif var == "primary" and not accent:
+            body_style = {"use": "button"}
+        else:
+            for shade in (0.0, 0.2, 0.35, 0.5):  # a mid tone reads with neither dark nor light ink
+                body_style = _tinted(theme, "button", _mix_hex(acc_ref, "#000000", shade, tc) if shade else acc_ref)
+                tones = _tones(theme, body_style, iw, ih)
+                if max(min(_wcag_ratio(ink, t, tc) for t in tones) for ink in ("#f8fafc", "#060b14")) >= 5.2:
+                    break
+        text_col = _ink_on(_tones(theme, body_style, iw, ih), _tok(tc, "text", "#f8fafc"), tc)
+
     body_id = f"{base}_bg"
     lbl_id = f"{base}_label"
     specs: list[dict[str, Any]] = [{
@@ -280,7 +400,7 @@ def button_operations(
     # Icon + label placement with guaranteed non-overlapping bounds
     fsize = round(float(size)) if size is not None else max(13, min(20, round(ih * 0.34)))
     eff_font = _theme_font(theme, "button", sp, font)
-    txt_str = _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label)
+    txt_str = _upper_keep_placeholders(label, theme) if sp in ("scifi", "realistic") else str(label)
     ico_sz = max(14, min(26, round(ih * 0.44)))
     if narrow and keycap and icon:
         ico_sz = min(ico_sz, max(14, round(iw * 0.14)))
@@ -319,10 +439,12 @@ def button_operations(
 
     state_rules: list[tuple[str, str, dict]] = []
     if states == "auto" or states is True:
+        lit = {"adjust": {"brightness": 0.07}} if skinned else {"fill": hover_fill}
+        dim = {"adjust": {"brightness": -0.08}} if skinned else {"fill": press_fill}
         state_rules = [
-            ("hover", body_id, {"style": {"fill": hover_fill, "glow": {"color": glow_col, "blur": 14}}}),
-            ("pressed", body_id, {"style": {"fill": press_fill, "shadow": {"color": "#000000@0.3", "blur": 6, "dy": 2}}}),
-            ("focused", body_id, {"style": {"stroke": {"color": "#ffffff", "width": 2, "align": "inside"},
+            ("hover", body_id, {"style": {**lit, "glow": {"color": glow_col, "blur": 14}}}),
+            ("pressed", body_id, {"style": {**dim, "shadow": {"color": "#000000@0.3", "blur": 6, "dy": 2}}}),
+            ("focused", body_id, {"style": {"stroke": {"color": _tok(tc, "text", "#ffffff"), "width": 2, "align": "inside"},
                                             "glow": {"color": glow_col, "blur": 10}}}),
             ("disabled", body_id, {"style": {"opacity": 0.45}}),
             ("disabled", lbl_id, {"style": {"opacity": 0.45}}),
@@ -350,7 +472,7 @@ def progress_bar_operations(
     show_value: bool = True,
     value_format: str | None = None,
     color: str | None = None,
-    track_color: str = "#0b1322@0.92",
+    track_color: str | None = None,
     low_color: str | None = None,
     low_threshold: float = 0.3,
     bind_value: str | None = None,
@@ -405,16 +527,24 @@ def progress_bar_operations(
         "type": "linear", "angle": 0, "stops": [[0, col], [1, col_hi]],
     }
 
+    track_style: dict[str, Any] = {
+        "fill": track_color or "#0b1322@0.92",
+        "stroke": {"color": "#ffffff@0.14", "width": 1, "align": "inside"},
+        "inner_shadow": {"color": "#000000@0.72", "blur": 6, "dy": 2},
+    }
+    if _skin(theme, "panel") and "text" in tc:
+        edge = theme["styles"]["panel"].get("stroke")
+        outlined = isinstance(edge, dict) and edge.get("align") == "outside"
+        track_style = {"fill": track_color or "$text@0.14",
+                       "stroke": dict(edge) if outlined else {"color": "$text@0.16", "width": 1, "align": "inside"}}
+        if style_preset in ("dark_fantasy", "realistic", "photorealistic", "stylized"):
+            track_style["inner_shadow"] = {"color": "#000000@0.6", "blur": 6, "dy": 2}
     specs: list[dict[str, Any]] = [
         {
             "type": "rect", "id": track_id, "group": grp, "layer": layer,
             "x": ix, "y": iy, "width": iw, "height": ih,
             "radius": eff_rad, "corner": eff_corner,
-            "style": {
-                "fill": track_color,
-                "stroke": {"color": "#ffffff@0.14", "width": 1, "align": "inside"},
-                "inner_shadow": {"color": "#000000@0.72", "blur": 6, "dy": 2},
-            },
+            "style": track_style,
         },
         {
             "type": "rect", "id": fill_id, "group": grp, "layer": layer, "clip": track_id,
@@ -427,7 +557,7 @@ def progress_bar_operations(
         lbl_fit = max(24, round(iw * 0.62)) if show_value else iw
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": _upper_keep_placeholders(label), "x": ix, "y": iy - 6, "anchor": "bottom-left",
+            "text": _upper_keep_placeholders(label, theme), "x": ix, "y": iy - 6, "anchor": "bottom-left",
             "size": 13, "weight": 700, "font": eff_font, "letter_spacing": 1.6, "color": lbl_col,
             "fit_width": lbl_fit,
         })
@@ -447,7 +577,7 @@ def progress_bar_operations(
         specs.append({
             "type": "text", "id": f"{base}_value", "group": grp, "layer": layer, "no_l10n": True,
             "text": vtxt, "x": ix + iw, "y": iy - 6, "anchor": "bottom-right",
-            "size": 13, "weight": 600, "font": "JetBrains Mono", "color": val_col,
+            "size": 13, "weight": 600, "font": _number_font(theme, style_preset), "color": val_col,
         })
 
     data_defaults: dict[str, Any] = {}
@@ -738,8 +868,10 @@ def gauge_operations(
     acc = color or _tok(tc, "primary", "#22d3ee")
     acc2 = _tok(tc, "accent", "#f59e0b")
     red_c = redline_color or _tok(tc, "danger", "#f43f5e")
-    txt_c = _safe_fg(_tok(tc, "text", "#f8fafc"), "#090f1a", tc, 6.5)
-    mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), "#090f1a", tc, 6.5)
+    themed = bool(_skin(theme, "panel")) and "surface" in tc
+    face_ref = "$surface" if themed else "#090f1a"
+    txt_c = _safe_fg(_tok(tc, "text", "#f8fafc"), face_ref, tc, 6.5)
+    mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), face_ref, tc, 6.5)
     title_font = _theme_font(theme, "title", style_preset)
 
     arc_r = round(r * 0.86, 1)
@@ -764,6 +896,16 @@ def gauge_operations(
             "style": {"fill": "#ffffff@0.10"},
         },
     ]
+
+    if themed:
+        light = _rel_lum("$surface", tc) > 0.45
+        edge = theme["styles"]["panel"].get("stroke")
+        specs[0]["style"] = {
+            "fill": "$surface", "stroke": edge if isinstance(edge, dict) else {"color": "$text@0.2", "width": 2, "align": "inside"},
+            "shadow": {"color": "#000000@0.25" if light else "#000000@0.6", "blur": 16, "dy": 6},
+            "inner_shadow": {"color": "#000000@0.12" if light else "#000000@0.7", "blur": 14, "dy": 4},
+        }
+        specs[1]["style"] = {"fill": "$text@0.12"}
 
     rl = float(redline)
     if 0.0 < rl < 1.0:
@@ -817,7 +959,7 @@ def gauge_operations(
         "count": major_n * sub_n + 1, "major_every": sub_n,
         "length": max(4.0, round(r * 0.05, 1)), "width": 1.2,
         "major_length": maj_len, "major_width": 2.0,
-        "color": "#ffffff@0.35", "major_color": txt_c,
+        "color": _with_alpha(txt_c, 0.45), "major_color": txt_c,
         "labels": lbl_list, "label_size": lbl_sz,
         "label_radius": lbl_r,
         "label_font": title_font, "label_weight": 700, "label_color": txt_c,
@@ -868,7 +1010,7 @@ def gauge_operations(
         sub = f"{unit}  {label}".strip() if (unit and label) else (unit or str(label))
         specs.append({
             "type": "text", "id": f"{base}_unit", "group": grp, "layer": layer,
-            "text": _upper_keep_placeholders(sub), "x": icx, "y": unit_y,
+            "text": _upper_keep_placeholders(sub, theme), "x": icx, "y": unit_y,
             "anchor": "center", "size": 12, "weight": 700, "font": title_font,
             "letter_spacing": 1.4, "color": mut_c, "fit_width": round(r * 1.15),
         })
@@ -910,7 +1052,7 @@ def slot_operations(
     selected: bool = False,
     cooldown: float = 0.0,
     bind_cooldown: str | None = None,
-    layout: str = "horizontal",
+    layout: str = "auto",
     states: str | bool = "auto",
     click_toggle: bool = True,
     style_preset: str = "scifi",
@@ -932,8 +1074,9 @@ def slot_operations(
     mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), cd_bg_ref, tc, 6.8)
     title_font = _theme_font(theme, "title", style_preset)
     sp = str(style_preset or "scifi").lower()
-    corner = "cut" if sp in ("scifi", "realistic") else "round"
-    rad = 8 if corner == "cut" else 10
+    corner = _corner_of(theme, sp)
+    rad = _radius_of(theme, ih, 8 if corner == "cut" else 10)
+    skin = _skin(theme, "slot", "panel")
 
     bg_id = f"{base}_bg"
     border_c = r_hi if selected else _with_alpha(r_col, 0.68)
@@ -942,6 +1085,17 @@ def slot_operations(
         "stroke": {"color": border_c, "width": 2.0 if selected else 1.5, "align": "inside"},
         "shadow": {"color": "#000000@0.5", "blur": 12, "dy": 4},
     }
+    if skin:
+        bg_style = _panel(theme, ("slot", "panel"), r_hi if selected else _with_alpha(r_col, 0.8))
+        if sp in ("dark_fantasy", "realistic", "photorealistic", "stylized"):
+            bg_style["inner_shadow"] = {"color": "#000000@0.7", "blur": 14, "dy": 4}  # the item sits in a recess
+        tones = _tones(theme, bg_style, iw, ih)
+        tones += tuple(_mix_hex(t, r_col, 0.3, tc) for t in tones)  # the rarity light behind the text
+        txt_c = _ink_on(tones, _tok(tc, "text", "#f8fafc"), tc)
+        mut_c = _ink_on(tones, _tok(tc, "muted", "#cbd5e1"), tc, 7.0)
+        looks = (r_hi, _mix_hex(r_hi, "#ffffff", 0.4, tc), _mix_hex(r_col, "#060b14", 0.35, tc))
+        r_hi = next((h for h in looks if min(_wcag_ratio(h, t, tc) for t in tones) >= 3),
+                    max(looks, key=lambda h: min(_wcag_ratio(h, t, tc) for t in tones)))
     if selected:
         bg_style["glow"] = {"color": _with_alpha(r_col, 0.45), "blur": 12}
 
@@ -972,14 +1126,23 @@ def slot_operations(
             bindings.append({"target": cd_id, "property": "y", "expr": f"{iy + ih} - clamp({bcd_var}, 0, 1) * {ih}"})
             bindings.append({"target": cd_id, "property": "height", "expr": f"clamp({bcd_var}, 0, 1) * {ih}"})
 
-    # Rarity accent left bar
-    specs.append({
-        "type": "rect", "id": f"{base}_rar", "group": grp, "layer": layer, "_decor": True,
-        "x": ix + 4, "y": iy + 8, "width": 3, "height": max(16, ih - 16), "radius": 2,
-        "style": {"fill": r_col},
-    })
+    if skin:  # rarity lights the slot from below
+        specs.append({
+            "type": "rect", "id": f"{base}_rar", "group": grp, "layer": layer, "clip": bg_id, "_decor": True,
+            "x": ix, "y": iy, "width": iw, "height": ih,
+            "style": {"fill": {"type": "radial", "cx": 0.5, "cy": 1.0, "r": 0.9,
+                               "stops": [[0, _with_alpha(r_col, 0.24)], [1, _with_alpha(r_col, 0.0)]]}},
+        })
+    else:
+        specs.append({
+            "type": "rect", "id": f"{base}_rar", "group": grp, "layer": layer, "_decor": True,
+            "x": ix + 4, "y": iy + 8, "width": 3, "height": max(16, ih - 16), "radius": 2,
+            "style": {"fill": r_col},
+        })
 
-    lay_mode = str(layout or "horizontal").lower()
+    lay_mode = str(layout or "auto").lower()
+    if lay_mode == "auto":
+        lay_mode = "square" if iw < ih * 1.45 else "horizontal"
     kc_str = str(keycap).upper() if keycap else ""
     bdg_str = str(badge).upper() if badge else ""
     kc_w = max(24, round(len(kc_str) * 8.5 + 12)) if kc_str else 0
@@ -993,7 +1156,8 @@ def slot_operations(
 
     if lay_mode == "square":
         if icon:
-            isz = max(20, min(36 if not sublabel else 30, round(min(iw, ih) * (0.36 if sublabel else 0.42))))
+            isz = max(20, min(36 if not sublabel else 30, round(min(iw, ih) * (0.36 if sublabel else 0.42)))) if not skin else (
+                max(20, round(min(iw, ih) * (0.38 if sublabel else 0.48))))
             ico_y = round(iy + ih * (0.20 if sublabel else 0.24))
             _, ico_el = build_icon_element(icon, round(ix + (iw - isz) * 0.5), ico_y,
                                            size=isz, color=r_hi, stroke_width=2.0,
@@ -1002,15 +1166,16 @@ def slot_operations(
             specs.append(ico_el)
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label),
+            "text": _upper_keep_placeholders(label, theme) if sp in ("scifi", "realistic") else str(label),
             "x": round(ix + iw * 0.5), "y": round(iy + ih - (28 if sublabel else 14)), "anchor": "center",
             "size": 12, "weight": 700, "font": title_font, "color": txt_c, "fit_width": max(16, iw - 14),
+            "fit_group": f"slot {iw}x{ih}",
         })
         if sublabel:
             specs.append({
                 "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
                 "text": str(sublabel), "x": round(ix + iw * 0.5), "y": round(iy + ih - 12), "anchor": "center",
-                "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": max(16, iw - 14),
+                "size": 12, "weight": 500, "font": _number_font(theme, sp), "color": mut_c, "fit_width": max(16, iw - 14),
             })
     else:
         lbl_x = ix + 16
@@ -1028,16 +1193,16 @@ def slot_operations(
         lbl_y = round(iy + ih * (0.37 if sublabel else 0.50))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": _upper_keep_placeholders(label) if sp in ("scifi", "realistic") else str(label),
+            "text": _upper_keep_placeholders(label, theme) if sp in ("scifi", "realistic") else str(label),
             "x": lbl_x, "y": lbl_y, "anchor": "middle-left",
             "size": 14, "weight": 700, "font": title_font, "letter_spacing": 1.0,
-            "color": txt_c, "fit_width": max_w,
+            "color": txt_c, "fit_width": max_w, "fit_group": f"slot {iw}x{ih}",
         })
         if sublabel:
             specs.append({
                 "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
                 "text": str(sublabel), "x": lbl_x, "y": round(iy + ih * 0.68), "anchor": "middle-left",
-                "size": 12, "weight": 500, "font": "JetBrains Mono", "color": mut_c, "fit_width": max_w,
+                "size": 12, "weight": 500, "font": _number_font(theme, sp), "color": mut_c, "fit_width": max_w,
             })
 
     if kc_str:
@@ -1047,12 +1212,12 @@ def slot_operations(
         specs.append({
             "type": "rect", "id": f"{base}_tag_bg", "group": grp, "layer": layer, "_decor": True,
             "x": kx, "y": ky, "width": kc_w, "height": kh, "radius": 4,
-            "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(r_col, 0.55), "width": 1, "align": "inside"}},
+            "style": _chip(theme, tc, _with_alpha(r_col, 0.55))[0],
         })
         specs.append({
             "type": "text", "id": f"{base}_tag_txt", "group": grp, "layer": layer, "no_l10n": True,
             "text": kc_str, "x": round(kx + kc_w * 0.5), "y": round(ky + kh * 0.5),
-            "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+            "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": _chip(theme, tc, r_col)[1],
             "fit_width": max(14, kc_w - 6),
         })
 
@@ -1067,12 +1232,12 @@ def slot_operations(
         specs.append({
             "type": "rect", "id": f"{base}_bdg_bg", "group": grp, "layer": layer, "_decor": True,
             "x": bx, "y": by, "width": bdg_w, "height": bh, "radius": 4,
-            "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(r_hi, 0.65), "width": 1, "align": "inside"}},
+            "style": _chip(theme, tc, _with_alpha(r_hi, 0.65))[0],
         })
         specs.append({
             "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
             "text": bdg_str, "x": round(bx + bdg_w * 0.5), "y": round(by + bh * 0.5),
-            "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+            "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": _chip(theme, tc, r_col)[1],
             "fit_width": max(14, bdg_w - 6),
         })
 
@@ -1081,10 +1246,11 @@ def slot_operations(
         state_rules = [
             ("hover", bg_id, {"style": {"stroke": {"color": r_hi, "width": 2, "align": "inside"},
                                         "glow": {"color": _with_alpha(r_col, 0.5), "blur": 12}}}),
-            ("selected", bg_id, {"style": {"fill": {"type": "linear", "angle": 180, "stops": [[0, "#1c2d4a@0.98"], [1, "#0d1729@0.98"]]},
+            ("selected", bg_id, {"style": {**({} if skin else {
+                "fill": {"type": "linear", "angle": 180, "stops": [[0, "#1c2d4a@0.98"], [1, "#0d1729@0.98"]]}}),
                                            "stroke": {"color": r_hi, "width": 2.2, "align": "inside"},
                                            "glow": {"color": _with_alpha(r_col, 0.65), "blur": 16}}}),
-            ("focused", bg_id, {"style": {"stroke": {"color": "#ffffff", "width": 2, "align": "inside"}}}),
+            ("focused", bg_id, {"style": {"stroke": {"color": _tok(tc, "text", "#ffffff"), "width": 2, "align": "inside"}}}),
             ("disabled", bg_id, {"style": {"opacity": 0.45}}),
         ]
 
@@ -1113,7 +1279,7 @@ def tabs_operations(
     height: float = 42.0,
     active: int = 0,
     gap: float = 10.0,
-    variant: str = "cut",
+    variant: str = "auto",
     style_preset: str = "scifi",
     quality: str = "advanced",
     theme: dict | None = None,
@@ -1137,8 +1303,8 @@ def tabs_operations(
         diff = req_w - (sum(tab_widths) + int_gap * max(0, n - 1))
         if diff != 0 and abs(diff) <= n and tab_widths[-1] + diff >= 48:
             tab_widths[-1] += diff
-    var = str(variant or "cut").lower()
-    corner = "cut" if var == "cut" else "round"
+    var = str(variant or "auto").lower()
+    corner = "cut" if var == "cut" or (var == "auto" and _corner_of(theme, style_preset) == "cut") else "round"
     tc = (theme.get("colors", {}) if isinstance(theme, dict) else {})
     acc = _tok(tc, "primary", "#22d3ee")
 
@@ -1207,7 +1373,14 @@ def stat_card_operations(
     mut_c = _safe_fg(_tok(tc, "muted", "#cbd5e1"), "#111b2e", tc, 6.5)
     title_font = _theme_font(theme, "title", style_preset)
     sp = str(style_preset or "scifi").lower()
-    corner = "cut" if sp in ("scifi", "realistic") else "round"
+    corner = _corner_of(theme, sp)
+    skin = _skin(theme, "card", "panel")
+    num_font = _number_font(theme, sp)
+    if skin:
+        skin = _panel(theme, ("card", "panel"), _with_alpha(acc, 0.6) if sp in ("scifi", "dark_fantasy") else None)
+        tones = _tones(theme, skin)
+        txt_c = _ink_on(tones, _tok(tc, "text", "#f8fafc"), tc)
+        mut_c = _ink_on(tones, _tok(tc, "muted", "#cbd5e1"), tc, 4.6)
 
     specs: list[dict[str, Any]] = []
     if compact:
@@ -1222,7 +1395,8 @@ def stat_card_operations(
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
             "x": ix, "y": iy, "width": iw, "height": ih, "radius": 8 if corner == "cut" else round(ih * 0.5),
             "corner": corner,
-            "style": {"fill": "#0b1322@0.94", "stroke": {"color": _with_alpha(acc, 0.65), "width": 1.5, "align": "inside"}},
+            "style": skin or {"fill": "#0b1322@0.94",
+                              "stroke": {"color": _with_alpha(acc, 0.65), "width": 1.5, "align": "inside"}},
         })
         tx = ix + 14
         if icon:
@@ -1239,14 +1413,14 @@ def stat_card_operations(
                 "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
                 "text": txt, "x": tx, "y": round(iy + ih * 0.5),
                 "anchor": "middle-left",
-                "size": 13, "weight": 700, "font": "JetBrains Mono",
+                "size": 13, "weight": 700, "font": num_font,
                 "color": txt_c, "fit_width": val_fit,
             })
             specs.append({
                 "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
                 "text": sub_s, "x": ix + iw - 12, "y": round(iy + ih * 0.5),
                 "anchor": "middle-right",
-                "size": 12, "weight": 500, "font": "JetBrains Mono",
+                "size": 12, "weight": 500, "font": num_font,
                 "color": mut_c, "fit_width": max(16, sub_reserve - 6),
             })
         else:
@@ -1254,7 +1428,7 @@ def stat_card_operations(
                 "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
                 "text": txt, "x": tx if icon else round(ix + iw * 0.5), "y": round(iy + ih * 0.5),
                 "anchor": "middle-left" if icon else "center",
-                "size": 13, "weight": 700, "font": "JetBrains Mono",
+                "size": 13, "weight": 700, "font": num_font,
                 "color": txt_c, "fit_width": max(16, iw - (tx - ix) - 10 if icon else iw - 18),
             })
     else:
@@ -1262,18 +1436,19 @@ def stat_card_operations(
         ih = max(52, round(float(height))) if height is not None else (84 if subvalue else 74)
         specs.append({
             "type": "rect", "id": f"{base}_bg", "group": grp, "layer": layer,
-            "x": ix, "y": iy, "width": iw, "height": ih, "radius": 8 if corner == "cut" else 10,
+            "x": ix, "y": iy, "width": iw, "height": ih, "radius": _radius_of(theme, ih, 8 if corner == "cut" else 10),
             "corner": corner,
-            "style": {
+            "style": skin or {
                 "fill": {"type": "linear", "angle": 180, "stops": [[0, "#111b2e@0.94"], [1, "#080d18@0.97"]]},
                 "stroke": {"color": _with_alpha(acc, 0.42), "width": 1.2, "align": "inside"},
             },
         })
-        specs.append({
+        if not skin or sp == "scifi":
+            specs.append({
             "type": "rect", "id": f"{base}_accent", "group": grp, "layer": layer, "_decor": True,
             "x": ix + 4, "y": iy + 10, "width": 3, "height": max(16, ih - 20), "radius": 2,
             "style": {"fill": acc},
-        })
+            })
         tx = ix + 18
         if icon:
             isz = max(18, min(26, round(ih * 0.34)))
@@ -1288,7 +1463,7 @@ def stat_card_operations(
         lbl_max_w = max(16, max_w - (bw + 8 if bw else 0))
         specs.append({
             "type": "text", "id": f"{base}_label", "group": grp, "layer": layer,
-            "text": _upper_keep_placeholders(label), "x": tx,
+            "text": _upper_keep_placeholders(label, theme), "x": tx,
             "y": round(iy + ih * (0.21 if subvalue else 0.30)), "anchor": "middle-left",
             "size": 12, "weight": 700, "font": title_font, "letter_spacing": 1.4,
             "color": mut_c, "fit_width": lbl_max_w,
@@ -1297,14 +1472,14 @@ def stat_card_operations(
             "type": "text", "id": f"{base}_val", "group": grp, "layer": layer,
             "text": str(value), "x": tx,
             "y": round(iy + ih * (0.53 if subvalue else 0.67)), "anchor": "middle-left",
-            "size": (18 if (subvalue and ih < 82) else 20), "weight": 700, "font": "JetBrains Mono",
+            "size": (18 if (subvalue and ih < 82) else 20), "weight": 700, "font": num_font,
             "color": txt_c, "fit_width": max_w,
         })
         if subvalue:
             specs.append({
                 "type": "text", "id": f"{base}_sub", "group": grp, "layer": layer,
                 "text": str(subvalue), "x": tx, "y": round(iy + ih * 0.82), "anchor": "middle-left",
-                "size": 12, "weight": 500, "font": "JetBrains Mono",
+                "size": 12, "weight": 500, "font": num_font,
                 "color": mut_c, "fit_width": max_w,
             })
         if badge:
@@ -1313,12 +1488,12 @@ def stat_card_operations(
             specs.append({
                 "type": "rect", "id": f"{base}_bdg", "group": grp, "layer": layer, "_decor": True,
                 "x": bx, "y": by, "width": bw, "height": 20, "radius": 4,
-                "style": {"fill": "#090d16@0.92", "stroke": {"color": _with_alpha(acc, 0.55), "width": 1}},
+                "style": _chip(theme, tc, _with_alpha(acc, 0.55))[0],
             })
             specs.append({
                 "type": "text", "id": f"{base}_bdg_txt", "group": grp, "layer": layer, "no_l10n": True,
-                "text": _upper_keep_placeholders(badge), "x": round(bx + bw * 0.5), "y": round(by + 10),
-                "anchor": "center", "size": 12, "weight": 700, "font": "JetBrains Mono", "color": "#f8fafc",
+                "text": _upper_keep_placeholders(badge, theme), "x": round(bx + bw * 0.5), "y": round(by + 10),
+                "anchor": "center", "size": 12, "weight": 700, "font": num_font, "color": _chip(theme, tc, acc)[1],
                 "fit_width": max(14, bw - 6),
             })
 

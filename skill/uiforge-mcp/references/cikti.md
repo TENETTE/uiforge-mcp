@@ -22,6 +22,8 @@
 | Geliştiriciye ölçü ve token | `export_spec`, `export_theme` (css, dtcg, design.md...) |
 | Video / dotLottie / Animasyon | `export_animation(format="dotlottie" | "lottie" | "mp4" | "webm" | "spritesheet" | "json")` (`animation="all"` ile çoklu `.lottie`) |
 
+**Canlı veri:** bağlar web, React, Godot, Unity, WPF / Avalonia / WinUI, Qt ve Roblox çıktısında çalışır; ImGui'de yazı, konum ve görünürlükle sınırlıdır, Unreal'da yoktur. Hesaplama, koşul ve zamanlayıcı kuralları web, React, Godot ve Unity UI Toolkit'te tam çalışır. Sonuçta `unsupported_bindings` ya da `unsupported_interactions` varsa kullanıcıya söyle. `uiforge:keep` ile `uiforge:end` arasına elle yazılan kod sonraki export'ta korunur. Web'de telefon düzeni için `export_web(layout="responsive")`.
+
 **Motor ayrıntıları:**
 - **Roblox:** `export_asset(engine="roblox", scales=[2])` → kullanıcı PNG'leri Studio'da yükler → `write_engine_helpers("roblox", out_dir, roblox_ids={...})` → `UiForge.apply(label, "ad")`. Boyutta `Scale` + `UIAspectRatioConstraint`, yazı `TextLabel`, hover / press `TweenService`. Arka plan bulanıklığı yoktur; camı daha opak yap.
 - **Unity:** `write_engine_helpers("unity", "<Proje>/Assets/Editor")` → `export_asset(engine="unity", out_dir=...)`. uGUI'de `Image.type = Sliced`, UI Toolkit'te `-unity-slice-*`. Yazı TextMeshPro. İbre: `RectTransform.pivot` + `localEulerAngles.z = -açı`; dolan yay `Image.type = Filled`, `Radial360`.

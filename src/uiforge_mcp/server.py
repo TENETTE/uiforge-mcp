@@ -89,8 +89,10 @@ except ImportError:
 from . import animation as anim_mod
 from . import export as ex
 from . import psd as psd_mod
-from . import engines
+from . import engines, icons, library, program
+from .keys import ELEMENT_KEYS, unknown_keys
 from .render import TextLayout, backdrop, composite as _composite, resolve_style
+from .parts import BUILDERS as PARTS
 from .store import Store, named_workspace, project_root, slugify
 
 INSTRUCTIONS = """\
@@ -109,6 +111,9 @@ export_animation (dotlottie v2 state machine / lottie / mp4 / webm / spritesheet
 (Unreal UMG, Unity UI Toolkit / uGUI, Godot, Roblox, C# .NET WPF / Avalonia / WinUI, C++ Qt QML / Dear ImGui).
 Use live_preview("start") or open_studio so the human watches edits live. Always call preview or qa_screen before exporting.
 
+Presets are starting points, not limits: batch has variables, loops, conditions and relative sizes, and define() makes your own
+components, frames, styles and icons (guide("program")). Wrong names are reported in "warnings" - read them.
+
 Coordinates: canvas units = pixels at 1x, origin top-left, y down; later elements draw on top.
 Colours: "#rrggbb", "#rrggbbaa", "rgba()", "hsl()", CSS names or "$token"; append "@0.5" for alpha.
 Fill: colour, gradient (linear, radial, conic, diamond), pattern (stripes, dots, grid, hex, carbon,
@@ -123,10 +128,21 @@ pass the same short project name on every call.
 
 Full reference: read MCP resource uiforge://cheatsheet (single-call summary of all signatures & layout rules)
 or call guide(topic) before using an unfamiliar feature.
-Topics: fills, shader, style, design, layers, geometry, text, reuse, review, animation, export.
+Topics: program, fills, shader, style, design, layers, geometry, text, reuse, review, animation, export.
 """
 
-mcp = _Server("uiforge-mcp", instructions=INSTRUCTIONS)
+
+class _UIForgeServer(_Server):
+    async def call_tool(self, name: str, arguments: dict[str, Any], *args, **kwargs):
+        """Note arguments the tool does not have: the SDK drops them without telling the model."""
+        entry = _ALL_TOOLS.get(name)
+        if entry and isinstance(arguments, dict):
+            known = [*inspect.signature(entry["fn"]).parameters, "project"]
+            _unknown_args.set(unknown_keys(arguments, known))
+        return await super().call_tool(name, arguments, *args, **kwargs)
+
+
+mcp = _UIForgeServer("uiforge-mcp", instructions=INSTRUCTIONS)
 
 _ALL_TOOLS: dict[str, dict[str, Any]] = {}
 _EXPORT_SANDBOX: bool | None = None
@@ -138,27 +154,29 @@ TOOLSETS: dict[str, set[str] | None] = {
     "core": {
         "set_theme", "get_theme", "create_canvas", "list_canvases", "get_canvas", "update_canvas",
         "duplicate_canvas", "fit_canvas", "delete_canvas", "create_layer", "update_layer",
-        "delete_layer", "set_layer", "batch", "add_frame", "add_icon", "add_button", "add_progress_bar",
-        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card",
+        "delete_layer", "set_layer", "batch", "define", "get_library", "add_frame", "add_icon", "add_button", "add_progress_bar",
+        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card", "add_rich_text", "add_chart", "add_table",
         "add_input", "add_scroll", "add_slider", "add_toggle", "add_dropdown",
         "update_element", "delete_elements", "move_elements", "reorder_element", "align_elements",
         "arrange_elements", "undo", "redo", "canvas_version", "preview", "live_preview", "open_studio",
-        "review_canvas", "qa_screen", "export_png", "export_svg", "guide", "make_palette", "import_screenshot",
+        "review_canvas", "qa_screen", "compare_to", "verify_export", "add_note", "get_notes", "resolve_note",
+        "import_html", "transform_elements", "copy_library", "export_png", "export_svg", "guide", "make_palette", "import_screenshot",
         "list_fonts", "measure_text", "set_pin", "set_state", "set_binding", "set_interaction",
         "find_elements", "restyle",
     },
     "game": {
         "set_theme", "get_theme", "create_canvas", "list_canvases", "get_canvas", "update_canvas",
         "duplicate_canvas", "fit_canvas", "delete_canvas", "create_layer", "update_layer",
-        "delete_layer", "set_layer", "batch", "add_frame", "add_icon", "add_button", "add_progress_bar",
-        "add_stack", "add_grid", "add_split", "add_gauge", "add_slot", "add_tabs", "add_stat_card",
+        "delete_layer", "set_layer", "batch", "define", "get_library", "add_frame", "add_icon", "add_button", "add_progress_bar",
+        "add_stack", "add_grid", "add_split", "add_gauge", "add_slot", "add_tabs", "add_stat_card", "add_rich_text", "add_chart", "add_table",
         "add_input", "add_scroll", "add_slider", "add_toggle", "add_dropdown",
         "add_instance", "add_arc", "add_ticks", "add_path", "add_svg", "add_image",
         "boolean_elements", "path_ops", "scatter", "update_element", "delete_elements", "move_elements",
         "reorder_element", "align_elements", "arrange_elements", "undo", "redo", "canvas_version",
         "create_animation", "set_keyframes", "delete_keyframes", "get_animations", "delete_animation",
         "preview_animation", "export_animation", "preview", "contact_sheet", "live_preview",
-        "open_studio", "review_canvas", "qa_screen", "preview_resolutions", "preview_nine_slice", "export_png",
+        "open_studio", "review_canvas", "qa_screen", "compare_to", "verify_export", "add_note", "get_notes", "resolve_note",
+        "import_html", "transform_elements", "copy_library", "preview_resolutions", "preview_nine_slice", "export_png",
         "export_svg", "export_layers", "export_psd", "export_asset", "export_atlas", "export_pbr_maps",
         "export_screen", "export_project", "export_bitmap_font", "export_theme", "write_engine_helpers", "set_pin",
         "set_state", "delete_state", "set_strings", "get_strings", "set_binding", "set_interaction",
@@ -168,12 +186,13 @@ TOOLSETS: dict[str, set[str] | None] = {
     "desktop": {
         "set_theme", "get_theme", "create_canvas", "list_canvases", "get_canvas", "update_canvas",
         "duplicate_canvas", "fit_canvas", "delete_canvas", "create_layer", "update_layer",
-        "delete_layer", "set_layer", "batch", "add_frame", "add_icon", "add_button", "add_progress_bar",
-        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card",
+        "delete_layer", "set_layer", "batch", "define", "get_library", "add_frame", "add_icon", "add_button", "add_progress_bar",
+        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card", "add_rich_text", "add_chart", "add_table",
         "add_input", "add_scroll", "add_slider", "add_toggle", "add_dropdown",
         "add_instance", "add_svg", "add_image", "update_element", "delete_elements", "move_elements",
         "reorder_element", "align_elements", "arrange_elements", "undo", "redo", "canvas_version",
-        "preview", "live_preview", "open_studio", "review_canvas", "qa_screen", "preview_resolutions", "export_png",
+        "preview", "live_preview", "open_studio", "review_canvas", "qa_screen", "compare_to", "verify_export", "add_note", "get_notes", "resolve_note",
+        "import_html", "transform_elements", "copy_library", "preview_resolutions", "export_png",
         "export_svg", "export_layers", "export_psd", "export_screen", "export_project", "export_spec", "export_theme",
         "set_pin", "set_state", "delete_state", "set_strings", "get_strings", "set_binding",
         "set_interaction", "guide", "make_palette", "make_variations", "restyle", "find_elements",
@@ -182,14 +201,15 @@ TOOLSETS: dict[str, set[str] | None] = {
     "web": {
         "set_theme", "get_theme", "create_canvas", "list_canvases", "get_canvas", "update_canvas",
         "duplicate_canvas", "fit_canvas", "delete_canvas", "create_layer", "update_layer",
-        "delete_layer", "set_layer", "batch", "add_frame", "add_icon", "add_button", "add_progress_bar",
-        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card", "add_slot",
+        "delete_layer", "set_layer", "batch", "define", "get_library", "add_frame", "add_icon", "add_button", "add_progress_bar",
+        "add_stack", "add_grid", "add_split", "add_tabs", "add_stat_card", "add_rich_text", "add_chart", "add_table", "add_slot",
         "add_input", "add_scroll", "add_slider", "add_toggle", "add_dropdown",
         "add_instance", "add_svg", "add_image", "update_element", "delete_elements", "move_elements",
         "reorder_element", "align_elements", "arrange_elements", "undo", "redo", "canvas_version",
         "create_animation", "set_keyframes", "delete_keyframes", "get_animations", "delete_animation",
         "preview_animation", "export_animation", "preview", "live_preview", "open_studio",
-        "review_canvas", "qa_screen", "preview_resolutions", "export_png", "export_svg", "export_web",
+        "review_canvas", "qa_screen", "compare_to", "verify_export", "add_note", "get_notes", "resolve_note",
+        "import_html", "transform_elements", "copy_library", "preview_resolutions", "export_png", "export_svg", "export_web",
         "export_react", "export_project", "export_pdf", "export_prototype", "export_spec", "export_theme", "set_link",
         "set_pin", "set_state", "delete_state", "set_strings", "get_strings", "set_binding",
         "set_interaction", "guide", "make_palette", "make_variations", "restyle", "find_elements",
@@ -471,12 +491,15 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
                                 duration_ms=(_time.perf_counter() - t0) * 1000.0,
                                 canvas=canvas_hint)
             if isinstance(result, dict):
+                ignored = _unknown_args.get()
+                if ignored:
+                    result = {**result, "ignored_arguments": ignored}
                 return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             return result
 
         name = func.__name__
         read_only = name.startswith(("get_", "list_", "preview", "view_", "inspect_", "measure_", "find_", "open_", "studio_app_")) or name in (
-            "review_canvas", "qa_screen", "guide")
+            "review_canvas", "qa_screen", "guide", "compare_to", "verify_export")
         annot = (
             ToolAnnotations(readOnlyHint=read_only, destructiveHint=name.startswith("delete_"),
                             idempotentHint=read_only, openWorldHint=False)
@@ -501,12 +524,19 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
 _store: Store | None = None
 _project_stores: dict[str, Store] = {}
 _project: contextvars.ContextVar[str | None] = contextvars.ContextVar("uiforge_project", default=None)
+_unknown_args: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("uiforge_unknown_args", default=None)
 _mcp_context: contextvars.ContextVar[Any] = contextvars.ContextVar("uiforge_mcp_context", default=None)
 _store_lock = threading.Lock()
 
 
 def store() -> Store:
     """The document store of the current call's project (tools run in parallel threads)."""
+    st = _current_store()
+    icons.CUSTOM.set(st.library.get("icons", {}))
+    return st
+
+
+def _current_store() -> Store:
     global _store
     name = _project.get()
     with _store_lock:
@@ -977,9 +1007,13 @@ def update_canvas(canvas: str, name: str | None = None, width: int | None = None
                 else:
                     prof.pop("quality", None)
             if style_preset is not None:
-                nsp = profiles.normalize_style_preset(style_preset)
+                nsp = profiles.normalize_style_preset(style_preset, st.library.get("styles"))
+                prof.pop("definition", None)
                 if nsp:
                     prof["style_preset"] = nsp
+                    own = st.library.get("styles", {}).get(nsp)
+                    if own:
+                        prof["definition"] = {k: v for k, v in own.items() if k not in ("colors", "numbers", "styles")}
                 else:
                     prof.pop("style_preset", None)
             if prof:
@@ -1493,14 +1527,15 @@ def _svg_elements(c: dict, svg: str, x: float, y: float, width: float | None, he
         if not path.is_file():
             raise ValueError("svg must be SVG markup starting with '<' or the path of a .svg file")
         text = path.read_text(encoding="utf-8", errors="replace")
-    elements, notes, size = svgimport.convert(text, float(x), float(y), width, height, color, float(detail))
+    words: list[dict] = []
+    elements, notes, size = svgimport.convert(text, float(x), float(y), width, height, color, float(detail), words)
     st = store()
     grp = group or slugify(id_prefix or "svg", "svg")
     prefix = slugify(id_prefix or grp, "svg")
     made = []
     taken = {e["id"] for e in c["elements"]}
     n = 0
-    for props in elements:
+    for props in [*elements, *words]:
         n += 1
         eid = f"{prefix}_{n}"
         while eid in taken:
@@ -1510,7 +1545,7 @@ def _svg_elements(c: dict, svg: str, x: float, y: float, width: float | None, he
         props = dict(props, id=eid, group=grp)
         if layer:
             props["layer"] = layer
-        el, _ = st.add_element(c, "path", props, checkpoint=False)
+        el, _ = st.add_element(c, "text" if "text" in props else "path", props, checkpoint=False)
         made.append(el["id"])
     out: dict = {"group": grp, "ids": made, "placed_size": [_round(size[0]), _round(size[1])]}
     if notes:
@@ -1875,8 +1910,8 @@ def add_icon(canvas: str, name: str, x: float, y: float, size: float = 28,
 def add_slider(canvas: str, x: float, y: float, width: float = 220, height: float = 28,
                min: float = 0.0, max: float = 100.0, value: float = 50.0, step: float = 1.0,
                label: str | None = None, show_value: bool = True, bind: str | None = None,
-               track_color: str = "#1e293b", fill_color: str = "#38bdf8", thumb_color: str = "#f8fafc",
-               text_color: str = "#cbd5e1", label_color: str | None = None, track_height: float = 8.0, font: str = "Inter",
+               track_color: str | None = None, fill_color: str | None = None, thumb_color: str | None = None,
+               text_color: str | None = None, label_color: str | None = None, track_height: float = 8.0, font: str = "Inter",
                size: float = 13, style: str | dict | None = None, id: str | None = None,
                group: str | None = None, clip: str | None = None, layer: str | None = None,
                rotation: float = 0, origin: list[float] | None = None):
@@ -1907,8 +1942,8 @@ def add_slider(canvas: str, x: float, y: float, width: float = 220, height: floa
 @tool
 def add_toggle(canvas: str, x: float, y: float, width: float = 52, height: float = 28,
                checked: bool = False, variant: str = "switch", label: str | None = None,
-               bind: str | None = None, on_color: str = "#22c55e", off_color: str = "#334155",
-               thumb_color: str = "#ffffff", text_color: str = "#f8fafc", label_color: str | None = None,
+               bind: str | None = None, on_color: str | None = None, off_color: str | None = None,
+               thumb_color: str | None = None, text_color: str | None = None, label_color: str | None = None,
                font: str = "Inter",
                size: float = 14, style: str | dict | None = None, id: str | None = None,
                group: str | None = None, clip: str | None = None, layer: str | None = None,
@@ -1938,9 +1973,9 @@ def add_dropdown(canvas: str, x: float, y: float, width: float = 220, height: fl
                  options: list[str] | None = None, selected: int | str = 0,
                  placeholder: str = "Select...", label: str | None = None, bind: str | None = None,
                  radius: float = 8, corner: str = "round", padding: float = 12,
-                 font: str = "Inter", size: float = 14, text_color: str = "#f8fafc",
+                 font: str = "Inter", size: float = 14, text_color: str | None = None,
                  label_color: str | None = None,
-                 placeholder_color: str = "#94a3b8", style: str | dict | None = None,
+                 placeholder_color: str | None = None, style: str | dict | None = None,
                  fill: str | dict | None = None, stroke: str | dict | None = None,
                  id: str | None = None, group: str | None = None, clip: str | None = None,
                  layer: str | None = None, rotation: float = 0, origin: list[float] | None = None):
@@ -1964,9 +1999,9 @@ def add_dropdown(canvas: str, x: float, y: float, width: float = 220, height: fl
 def add_input(canvas: str, x: float, y: float, width: float = 240, height: float = 42,
               placeholder: str = "", value: str = "", input_type: str = "text", label: str | None = None,
               bind: str | None = None, radius: float = 8, corner: str = "round", font: str = "Inter",
-              size: float = 15, weight: int | str = 400, text_color: str = "#f8fafc",
+              size: float = 15, weight: int | str = 400, text_color: str | None = None,
               label_color: str | None = None,
-              placeholder_color: str = "#94a3b8", padding: float = 12, max_length: int | None = None,
+              placeholder_color: str | None = None, padding: float = 12, max_length: int | None = None,
               readonly: bool = False, focused: bool = False, style: str | dict | None = None,
               fill: str | dict | None = None, stroke: str | dict | None = None,
               id: str | None = None, group: str | None = None, clip: str | None = None,
@@ -2000,14 +2035,14 @@ def add_input(canvas: str, x: float, y: float, width: float = 240, height: float
 
 @tool
 def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: float = 220,
-               items: list | None = None, direction: str = "vertical", radius: float = 10,
+               items: list | None = None, bind: str | None = None, direction: str = "vertical", radius: float = 10,
                corner: str = "round", padding: float = 10, gap: float = 8, item_height: float = 38,
                item_width: float = 120, content_height: float | None = None,
                content_width: float | None = None, scroll_offset: float = 0.0,
-               show_scrollbar: bool = True, scrollbar_color: str = "#94a3b8@0.58",
-               scrollbar_track: str = "#0f172a@0.5", scrollbar_width: float = 6,
-               item_fill: str = "#1e293b@0.75", item_color: str = "#e2e8f0",
-               subtitle_color: str = "#cbd5e1", badge_color: str | None = None, font: str = "Inter", size: float = 13,
+               show_scrollbar: bool = True, scrollbar_color: str | None = None,
+               scrollbar_track: str | None = None, scrollbar_width: float = 6,
+               item_fill: str | None = None, item_color: str | None = None,
+               subtitle_color: str | None = None, badge_color: str | None = None, font: str = "Inter", size: float = 13,
                style: str | dict | None = None, fill: str | dict | None = None,
                stroke: str | dict | None = None, id: str | None = None, group: str | None = None,
                clip: str | None = None, layer: str | None = None, rotation: float = 0,
@@ -2023,6 +2058,8 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
       - Roblox: ScrollingFrame + UIListLayout
       - .NET (WPF / Avalonia / WinUI) & C++ (Qt QML / Dear ImGui): ScrollViewer, ScrollView, BeginChild
     items: list of strings or objects [{"title": "Iron Sword", "subtitle": "ATK +42", "badge": "x1"}, ...].
+    bind: data key holding the rows (set_binding data={"bag": [{"title": ..}]}); the web page then redraws the list
+      whenever that data changes, other engines export the current rows.
     direction: "vertical" | "horizontal" | "both". scroll_offset: 0..1 preview scroll position.
     """
     d = str(direction or "vertical").lower()
@@ -2030,7 +2067,7 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
         raise ValueError("direction must be vertical, horizontal or both")
     return _add(canvas, "scroll", dict(
         x=float(x), y=float(y), width=float(width), height=float(height),
-        items=_maybe_json(items) or [], direction=d, radius=radius, corner=corner,
+        items=_maybe_json(items) or [], bind=bind, direction=d, radius=radius, corner=corner,
         padding=float(padding), gap=float(gap), item_height=float(item_height),
         item_width=float(item_width), content_height=content_height, content_width=content_width,
         scroll_offset=float(scroll_offset), show_scrollbar=bool(show_scrollbar),
@@ -2043,6 +2080,22 @@ def add_scroll(canvas: str, x: float, y: float, width: float = 280, height: floa
     ))
 
 
+def _look(st: Store, c: dict) -> dict:
+    """What composites need to match a canvas: the theme with the canvas' own profile and language."""
+    return {**st.theme, "profile": {**(st.theme.get("profile") or {}), **(c.get("profile") or {})},
+            "language": st.language_of(c)}
+
+
+def _free_id(c: dict, base: str) -> str:
+    """``base``, or base2, base3... when a composite without an explicit id already took it."""
+    used = {e["id"] for e in c["elements"]} | {e.get("group") for e in c["elements"]}
+    n, name = 1, base
+    while any(u and (u == name or u.startswith(name + "_")) for u in used):
+        n += 1
+        name = f"{base}{n}"
+    return name
+
+
 def _add_frame_elements(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .frames import frame_operations
@@ -2051,11 +2104,15 @@ def _add_frame_elements(st: Store, c: dict, args: dict) -> dict:
     preset = str(args.get("preset", "auto") or "auto").lower().strip()
     if preset == "auto":
         preset = prof.get("frame_preset", "rpg_gold")
+    if preset in st.library.get("frames", {}):
+        own = {k: v for k, v in args.items() if k not in ("preset", "id_prefix", "quality") and v is not None}
+        own["id"] = args.get("id_prefix") or args.get("id")
+        return {"preset": preset, **_build_component(st, c, preset, st.library["frames"][preset], own, {})}
     specs, inner = frame_operations(
         args["x"], args["y"], args["width"], args["height"],
         preset=preset, ornament=args.get("ornament", "auto"),
         material=args.get("material"), accent=args.get("accent"), title=args.get("title"),
-        group=args.get("group"), id_prefix=args.get("id_prefix"), layer=args.get("layer"),
+        group=args.get("group"), id_prefix=args.get("id_prefix") or _free_id(c, args.get("group") or preset), layer=args.get("layer"),
         quality=q,
     )
     ids = []
@@ -2083,7 +2140,7 @@ def _add_button_op(st: Store, c: dict, args: dict) -> dict:
     from .components import button_operations
     prof = profiles.resolve_profile(st.theme, c)
     q = profiles.normalize_quality(args.get("quality")) or prof["quality"]
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     built = button_operations(
         args["x"], args["y"], args.get("width", 180), args.get("height", 44),
         args.get("label", "Button"),
@@ -2092,8 +2149,8 @@ def _add_button_op(st: Store, c: dict, args: dict) -> dict:
         radius=args.get("radius"), accent=args.get("accent"),
         font=args.get("font"), size=args.get("size"),
         states=args.get("states", "auto"), style_preset=sp, quality=q,
-        theme_colors=st.theme.get("colors", {}), theme=st.theme,
-        id=args.get("id"), group=args.get("group"), layer=args.get("layer"),
+        theme_colors=st.theme.get("colors", {}), theme=_look(st, c),
+        id=args.get("id") or _free_id(c, "btn"), group=args.get("group"), layer=args.get("layer"),
     )
     ids: list[str] = []
     warnings: list[str] = []
@@ -2148,20 +2205,20 @@ def _add_progress_bar_op(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .components import progress_bar_operations
     prof = profiles.resolve_profile(st.theme, c)
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     built = progress_bar_operations(
         args["x"], args["y"], args.get("width", 240), args.get("height", 16),
         value=args.get("value", 75.0), max_value=args.get("max_value", 100.0),
         label=args.get("label"), show_value=args.get("show_value", True),
         value_format=args.get("value_format"), color=args.get("color"),
-        track_color=args.get("track_color", "#0b1322@0.92"),
+        track_color=args.get("track_color"),
         low_color=args.get("low_color"),
         low_threshold=float(args.get("low_threshold", 0.3)),
         bind_value=args.get("bind_value"), bind_max=args.get("bind_max"),
         corner=args.get("corner", "round"), radius=args.get("radius"),
         font=args.get("font"), style_preset=sp,
-        id=args.get("id"), group=args.get("group"), layer=args.get("layer"),
-        theme_colors=st.theme.get("colors", {}), theme=st.theme,
+        id=args.get("id") or _free_id(c, "bar"), group=args.get("group"), layer=args.get("layer"),
+        theme_colors=st.theme.get("colors", {}), theme=_look(st, c),
     )
     ids: list[str] = []
     warnings: list[str] = []
@@ -2187,6 +2244,83 @@ def _add_progress_bar_op(st: Store, c: dict, args: dict) -> dict:
     if warnings:
         out["warnings"] = sorted(set(warnings))
     return out
+
+
+def _add_parts(st: Store, c: dict, op: str, args: dict) -> dict:
+    """Draw a rich text, chart or table as plain elements."""
+    from . import profiles
+    name, build = PARTS[op]
+    base = slugify(args["id"], name) if args.get("id") else _free_id(c, name)
+    sp = str(profiles.resolve_profile(st.theme, c).get("style_base") or "minimal")
+    ids, warnings = [], []
+    for item in build(st, args, base, sp):
+        etype = item.pop("type")
+        el, w = st.add_element(c, etype, _prepare(etype, item), checkpoint=False)
+        ids.append(el["id"])
+        warnings += w
+    made = [e for e in c["elements"] if e["id"] in set(ids)]
+    r = st.renderer(c)
+    boxes = [r.element_box(e) for e in made]
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    out = {"id": base, "group": args.get("group") or base, "ids": ids,
+           "bbox": [_round(x0), _round(y0), _round(max(b[2] for b in boxes) - x0), _round(max(b[3] for b in boxes) - y0)]}
+    if warnings:
+        out["warnings"] = sorted(set(warnings))
+    return out
+
+
+@tool
+def add_rich_text(canvas: str, x: float, y: float, spans: list[dict], size: float = 24, color: str | None = None,
+                  font: str | None = None, weight: int | str | None = None, align: str = "left",
+                  max_width: float | None = None, line_height: float = 1.3, id: str | None = None,
+                  group: str | None = None, layer: str | None = None):
+    """One paragraph with mixed styles and inline icons, set on a common baseline from its top-left corner x, y.
+
+    spans: [{"text": "Damage "}, {"text": "+42", "weight": 700, "color": "$success"}, {"icon": "sword", "color": "$muted"}];
+      each may set color, size, weight, font, italic, decoration, features, letter_spacing. "\\n" breaks the line.
+    max_width wraps between words; align left | center | right within it (or within the widest line).
+    """
+    st = store()
+    c = st.get(canvas)
+    with _atomic_canvas_op(st, c):
+        return {"canvas": c["id"], **_add_parts(st, c, "add_rich_text", dict(
+            x=x, y=y, spans=_maybe_json(spans), size=size, color=color, font=font, weight=weight, align=align,
+            max_width=max_width, line_height=line_height, id=id, group=group, layer=layer))}
+
+
+@tool
+def add_chart(canvas: str, x: float, y: float, data: list, kind: str = "line", width: float = 360, height: float = 200,
+              labels: list[str] | None = None, title: str | None = None, id: str | None = None,
+              group: str | None = None, layer: str | None = None):
+    """Draw a chart in the theme's colours from real numbers: axis steps, grid, labels and legend are computed.
+
+    kind: "line" | "area" | "bar" | "donut" | "spark" (tiny trend line without axes).
+    data: [12, 18, 9] or several series [{"name": "2026", "values": [..], "color": "$accent"}, ...].
+    labels: one per value (x axis, or donut legend). title: text in the middle of a donut.
+    """
+    st = store()
+    c = st.get(canvas)
+    with _atomic_canvas_op(st, c):
+        return {"canvas": c["id"], **_add_parts(st, c, "add_chart", dict(
+            x=x, y=y, data=_maybe_json(data), kind=kind, width=width, height=height, labels=_maybe_json(labels),
+            title=title, id=id, group=group, layer=layer))}
+
+
+@tool
+def add_table(canvas: str, x: float, y: float, columns: list, rows: list, width: float = 480, row_height: float = 40,
+              header_height: float = 36, selected: int | None = None, id: str | None = None,
+              group: str | None = None, layer: str | None = None):
+    """Draw a data table: header, row rules, number columns right-aligned with equal digit widths.
+
+    columns: ["Player", {"title": "Score", "key": "score", "width": 90, "align": "right"}].
+    rows: lists in column order, or objects read by each column's key (or title). selected highlights one row.
+    """
+    st = store()
+    c = st.get(canvas)
+    with _atomic_canvas_op(st, c):
+        return {"canvas": c["id"], **_add_parts(st, c, "add_table", dict(
+            x=x, y=y, columns=_maybe_json(columns), rows=_maybe_json(rows), width=width, row_height=row_height,
+            header_height=header_height, selected=selected, id=id, group=group, layer=layer))}
 
 
 @tool
@@ -2219,7 +2353,7 @@ def add_button(canvas: str, x: float, y: float, width: float = 180, height: floa
 def add_progress_bar(canvas: str, x: float, y: float, width: float = 240, height: float = 16,
                      value: float = 75.0, max_value: float = 100.0, label: str | None = None,
                      show_value: bool = True, value_format: str | None = None, color: str | None = None,
-                     track_color: str = "#0b1322@0.92", low_color: str | None = None, low_threshold: float = 0.3,
+                     track_color: str | None = None, low_color: str | None = None, low_threshold: float = 0.3,
                      bind_value: str | None = None, bind_max: str | None = None, corner: str = "round",
                      radius: float | None = None, font: str | None = None,
                      id: str | None = None, group: str | None = None, layer: str | None = None):
@@ -2244,7 +2378,7 @@ def _add_gauge_op(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .components import gauge_operations
     prof = profiles.resolve_profile(st.theme, c)
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     cx = args["cx"] if "cx" in args else (float(args.get("x", 0)) + float(args.get("radius", 90)))
     cy = args["cy"] if "cy" in args else (float(args.get("y", 0)) + float(args.get("radius", 90)))
     built = gauge_operations(
@@ -2256,8 +2390,8 @@ def _add_gauge_op(st: Store, c: dict, args: dict) -> dict:
         label=args.get("label"), redline=float(args.get("redline", 0.8)),
         ticks=int(args.get("ticks", 8)), minor_per_major=int(args.get("minor_per_major", 4)),
         color=args.get("color"), redline_color=args.get("redline_color"),
-        bind_value=args.get("bind_value"), style_preset=sp, theme=st.theme,
-        id=args.get("id"), group=args.get("group"), layer=args.get("layer"),
+        bind_value=args.get("bind_value"), style_preset=sp, theme=_look(st, c),
+        id=args.get("id") or _free_id(c, "gauge"), group=args.get("group"), layer=args.get("layer"),
     )
     ids: list[str] = []
     warnings: list[str] = []
@@ -2301,15 +2435,15 @@ def _add_slot_op(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .components import slot_operations
     prof = profiles.resolve_profile(st.theme, c)
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     built = slot_operations(
         args["x"], args["y"], width=float(args.get("width", 180.0)), height=float(args.get("height", 74.0)),
         icon=args.get("icon"), label=args.get("label", "Ability"), sublabel=args.get("sublabel"),
         keycap=args.get("keycap"), badge=args.get("badge"), rarity=args.get("rarity", "common"),
         selected=bool(args.get("selected", False)), cooldown=float(args.get("cooldown", 0.0)),
-        bind_cooldown=args.get("bind_cooldown"), layout=args.get("layout", "horizontal"),
+        bind_cooldown=args.get("bind_cooldown"), layout=args.get("layout", "auto"),
         states=args.get("states", "auto"), click_toggle=bool(args.get("click_toggle", True)),
-        style_preset=sp, theme=st.theme, id=args.get("id"), group=args.get("group"), layer=args.get("layer"),
+        style_preset=sp, theme=_look(st, c), id=args.get("id") or _free_id(c, "slot"), group=args.get("group"), layer=args.get("layer"),
     )
     ids: list[str] = []
     warnings: list[str] = []
@@ -2350,14 +2484,14 @@ def _add_tabs_op(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .components import tabs_operations
     prof = profiles.resolve_profile(st.theme, c)
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     q = profiles.normalize_quality(args.get("quality")) or prof["quality"]
     built = tabs_operations(
         args["x"], args["y"], _maybe_json(args["items"]),
         width=args.get("width"), height=float(args.get("height", 42.0)),
         active=int(args.get("active", 0)), gap=float(args.get("gap", 10.0)),
-        variant=args.get("variant", "cut"), style_preset=sp, quality=q, theme=st.theme,
-        id=args.get("id"), layer=args.get("layer"),
+        variant=args.get("variant", "auto"), style_preset=sp, quality=q, theme=_look(st, c),
+        id=args.get("id") or _free_id(c, "tabs"), layer=args.get("layer"),
     )
     tab_results = [_add_button_op(st, c, bargs) for bargs in built["button_calls"]]
     extra_ids = []
@@ -2378,13 +2512,13 @@ def _add_stat_card_op(st: Store, c: dict, args: dict) -> dict:
     from . import profiles
     from .components import stat_card_operations
     prof = profiles.resolve_profile(st.theme, c)
-    sp = str(args.get("style_preset") or prof.get("style_preset") or "scifi")
+    sp = str(args.get("style_preset") or prof.get("style_base") or "scifi")
     built = stat_card_operations(
         args["x"], args["y"], width=args.get("width"), height=args.get("height"),
         label=args.get("label", "METRIC"), value=str(args.get("value", "100")),
         subvalue=args.get("subvalue"), icon=args.get("icon"), accent=args.get("accent"),
         badge=args.get("badge"), compact=bool(args.get("compact", False)),
-        style_preset=sp, theme=st.theme, id=args.get("id"), group=args.get("group"), layer=args.get("layer"),
+        style_preset=sp, theme=_look(st, c), id=args.get("id") or _free_id(c, "stat"), group=args.get("group"), layer=args.get("layer"),
     )
     ids: list[str] = []
     warnings: list[str] = []
@@ -2802,7 +2936,7 @@ def add_slot(canvas: str, x: float, y: float, width: float = 180.0, height: floa
              icon: str | None = None, label: str = "Ability", sublabel: str | None = None,
              keycap: str | None = None, badge: str | None = None, rarity: str = "common",
              selected: bool = False, cooldown: float = 0.0, bind_cooldown: str | None = None,
-             layout: str = "horizontal", states: str | bool = "auto", click_toggle: bool = True,
+             layout: str = "auto", states: str | bool = "auto", click_toggle: bool = True,
              id: str | None = None, group: str | None = None, layer: str | None = None):
     """Build an AAA game inventory / ability / equipment hardpoint slot in ONE call (rarity border & glow +
     icon + label/sublabel + keycap/badge + optional live cooldown overlay + hover/selected/focused states).
@@ -2824,7 +2958,7 @@ def add_slot(canvas: str, x: float, y: float, width: float = 180.0, height: floa
 
 @tool
 def add_tabs(canvas: str, x: float, y: float, items: list[dict | str], width: float | None = None,
-             height: float = 42.0, active: int = 0, gap: float = 10.0, variant: str = "cut",
+             height: float = 42.0, active: int = 0, gap: float = 10.0, variant: str = "auto",
              id: str | None = None, layer: str | None = None):
     """Build a row of themed navigation tabs in ONE call with active styling and isolated per-tab screen links.
 
@@ -2970,9 +3104,178 @@ def add_frame(canvas: str, x: float, y: float, width: float, height: float, pres
     return {"canvas": c["id"], **res}
 
 
-def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict[str, list[float]]) -> dict:
+def _named_box(st: Store, c: dict, frame_boxes: dict[str, list[float]], name: str) -> list[float] | None:
+    """[x, y, w, h] of an element, a group or composite, or a frame / split region."""
+    base, _, last = name.rpartition(".")
+    if last in ("inner", "inner_box"):
+        return frame_boxes.get(base) or (c.get("_boxes") or {}).get(base)
+    parts = [e for e in c["elements"] if e["id"] == name] or [e for e in c["elements"] if e.get("group") == name]
+    if parts:
+        r = st.renderer(c)
+        boxes = [r.element_box(e) for e in parts]
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        return [x0, y0, max(b[2] for b in boxes) - x0, max(b[3] for b in boxes) - y0]
+    return frame_boxes.get(name) or (c.get("_boxes") or {}).get(name)
+
+
+def _scope(st: Store, c: dict, frame_boxes: dict, variables: dict | None = None, prefix: str | None = None):
+    return program.Scope(c, functools.partial(_named_box, st, c, frame_boxes),
+                         {**(st.theme.get("numbers") or {})}, variables, prefix)
+
+
+_REF_KEYS = ("id", "clip", "target", "group", "container", "ids")
+
+
+def _build_component(st: Store, c: dict, name: str, spec: dict, args: dict, frame_boxes: dict, depth: int = 0) -> dict:
+    """Run a user-defined component: its operations are placed inside [x, y, width, height]."""
+    if depth >= program.MAX_DEPTH:
+        raise ValueError(f"component '{name}' nests deeper than {program.MAX_DEPTH} levels (does it use itself?)")
+    params = {**spec["params"], **{k: v for k, v in args.items() if v is not None}}
+    inst = slugify(args["id"], name) if args.get("id") else _free_id(c, name)
+    box = [float(params.get(k) or d) for k, d in (("x", 0), ("y", 0), ("width", 200), ("height", 100))]
+    names = {k: v for k, v in params.items() if k not in ("x", "y", "id", "group", "layer")}
+    names.update(width=box[2], height=box[3])
+    known = [*spec["params"], "x", "y", "width", "height", "id", "group", "layer", "title", "accent", "material", "ornament"]
+    warnings = [f"{name}: ignored unknown parameter {u}" for u in unknown_keys(args, known)]
+    scope = _scope(st, c, frame_boxes, None, inst)
+    for key, value in names.items():
+        scope.vars[key] = scope.fill_braces(value) if isinstance(value, str) else value
+    before = {e["id"] for e in c["elements"]}
+    local: set[str] = set()
+
+    def one(op: str, op_args: dict) -> dict:
+        if op_args.get("id"):
+            local.add(slugify(str(op_args["id"])))
+        for key in _REF_KEYS:
+            ref = op_args.get(key)
+            if isinstance(ref, str) and slugify(ref.removeprefix("group:")) in local:
+                head = "group:" if ref.startswith("group:") else ""
+                op_args[key] = f"{head}{inst}_{slugify(ref.removeprefix('group:'))}"
+            elif isinstance(ref, list):
+                op_args[key] = [f"{inst}_{slugify(r)}" if slugify(str(r)) in local else r for r in ref]
+        if "in" in op_args and _named_box(st, c, frame_boxes, f"{inst}_{op_args['in']}"):
+            op_args["in"] = f"{inst}_{op_args['in']}"
+        plain = op in _BATCH_ADD or op in ("add_icon", "add_ticks", "add_instance", "add_svg")
+        if plain:
+            op_args.setdefault("group", args.get("group") or inst)
+        if op.startswith("add_") or op in st.library.get("components", {}):
+            if args.get("layer"):
+                op_args.setdefault("layer", args["layer"])
+            if "in" not in op_args:
+                frame_boxes["__component"] = box
+                op_args["in"] = "__component"
+        return _exec_batch_op(st, c, op, op_args, frame_boxes, depth + 1)
+
+    try:
+        _run_program(c, spec["build"], scope, one, (box[2], box[3]), warnings)
+    finally:
+        frame_boxes.pop("__component", None)
+    out = {"id": inst, "group": args.get("group") or inst, "component": name,
+           "ids": [e["id"] for e in c["elements"] if e["id"] not in before], "bbox": [_round(v) for v in box]}
+    inner = spec.get("inner")
+    if inner is not None:
+        left, top, right, bottom = (float(program.resolve(v, scope, "x", (box[2], box[3]))) for v in inner)
+        out["inner_box"] = [_round(box[0] + left), _round(box[1] + top),
+                            _round(max(0.0, box[2] - left - right)), _round(max(0.0, box[3] - top - bottom))]
+    frame_boxes[inst] = out.get("inner_box") or box
+    c.setdefault("_boxes", {})[inst] = list(frame_boxes[inst])
+    if warnings:
+        out["warnings"] = sorted(set(warnings))
+    return out
+
+
+def _run_program(c: dict, ops: list, scope, execute, total: tuple[float, float], warnings: list[str],
+                 where: str = "", errors: list[str] | None = None) -> list:
+    """Run operations with let / repeat / when. With ``errors`` every failure is collected before giving up."""
+    results: list = []
+    data = c.get("data") or {}
+    for index, raw in enumerate(ops):
+        label = f"{where}{index}"
+        op = None
+        try:
+            raw = _maybe_json(raw)
+            if not isinstance(raw, dict):
+                raise ValueError("must be an object with an 'op' key")
+            op = raw.get("op")
+            if not op or not isinstance(op, str):
+                raise ValueError("missing 'op' key")
+            if op == "let":
+                scope.vars.update(program.let(raw, scope))
+                continue
+            if not program.allowed(raw, scope):
+                continue
+            if op == "repeat":
+                body = raw.get("do")
+                if not isinstance(body, list) or not body:
+                    raise ValueError("repeat needs do: a non-empty list of operations")
+                for n, variables in enumerate(program.loop_items(raw, scope, data)):
+                    inner = scope.child(**variables)
+                    results += _run_program(c, body, inner, execute, total, warnings, f"{label}[{n}].do.", errors)
+                    scope.prev = inner.prev
+                    if len(results) > program.MAX_OPS:
+                        raise ValueError(f"more than {program.MAX_OPS} operations")
+                continue
+            inside = scope.box(str(raw.get("in") or raw.get("in_box") or "").removesuffix(".inner_box"))
+            op_args = program.resolve_op({k: _maybe_json(v) if k != "op" else v for k, v in raw.items()}, scope, data,
+                                         (inside[2], inside[3]) if inside else total)
+            op_args.pop("op")
+            res = execute(op, op_args)
+            results.append(res)
+            if isinstance(res, dict):
+                box = res.get("bbox_xywh") or res.get("bbox")
+                scope.prev = list(box) if box else scope.prev
+                warnings += [str(w) for w in res.get("warnings") or []]
+                if res.get("note"):
+                    warnings.append(f"{res.get('id', op)}: {res['note']}")
+        except (KeyError, ValueError, TypeError) as exc:
+            text = f"missing argument {exc}" if isinstance(exc, KeyError) else str(exc)
+            message = f"operation {label} ({op}): {text}" if op else f"operation {label}: {text}"
+            if errors is None:
+                raise ValueError(message if where else text) from exc
+            errors.append(message)
+    return results
+
+
+def _percent(value: Any) -> bool:
+    return isinstance(value, str) and (value.strip().endswith("%") or value.strip().lower() in (
+        "center", "middle", "right", "bottom", "end", "fill"))
+
+
+# Tools that change canvases or the theme and make sense inside batch(); the rest render, export or manage files.
+_BATCH_TOOLS = ("scatter", "path_ops", "update_canvas", "fit_canvas", "resize_canvas", "vectorize_image", "delete_state",
+                "delete_keyframes", "delete_animation", "copy_elements", "restyle", "transform_elements")
+
+
+def _unknown_args_of(op: str, op_args: dict) -> list[str]:
+    entry = _ALL_TOOLS.get(op)
+    if entry is None:
+        return []
+    known = {*inspect.signature(entry["fn"]).parameters, "in", "in_box", "flex", "col_span", "layout_size", "canvas",
+             "operation", "op_type", "boolean_op", "style_preset", "quality", "x", "y", "delete_elements"}
+    if op in _BATCH_ADD:
+        known |= ELEMENT_KEYS
+    return unknown_keys(op_args, known)
+
+
+def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict[str, list[float]],
+                   depth: int = 0) -> dict:
     """Execute one operation inside batch() or add_stack() (caller owns undo checkpoint)."""
+    bad = _unknown_args_of(op, op_args)
+    if bad and op not in _BATCH_ADD:  # elements report their own unknown properties when they are stored
+        res = _exec_known_op(st, c, op, {k: v for k, v in op_args.items() if not any(b.split(" ")[0] == k for b in bad)},
+                             frame_boxes, depth)
+        if isinstance(res, dict):
+            res = {**res, "warnings": [*(res.get("warnings") or []), f"{op}: ignored unknown arguments: {', '.join(bad)}"]}
+        return res
+    return _exec_known_op(st, c, op, op_args, frame_boxes, depth)
+
+
+def _exec_known_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict[str, list[float]], depth: int) -> dict:
     in_ref = op_args.pop("in", None) or op_args.pop("in_box", None)
+    if not in_ref and (op.startswith("add_") or op in st.library.get("components", {})) and any(
+            _percent(op_args.get(k)) for k in ("x", "y", "cx", "cy", "width", "height")):
+        frame_boxes["canvas"] = [0.0, 0.0, float(c["width"]), float(c["height"])]
+        in_ref = "canvas"
     if in_ref:
         from .components import apply_in_box, resolve_in_box
         box = resolve_in_box(c, str(in_ref), frame_boxes)
@@ -2985,9 +3288,26 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
         etype = _BATCH_ADD[op]
         if etype == "image" and op_args.get("path"):
             op_args["path"] = str(Path(op_args["path"]).expanduser())
+        for name, param in inspect.signature(_ALL_TOOLS[op]["fn"]).parameters.items():
+            if param.default is param.empty and name != "canvas" and op_args.get(name) is None:
+                raise KeyError(name)
         prepared = _validate_widget_props(etype, _prepare(etype, op_args))
         el, warnings = st.add_element(c, etype, prepared, checkpoint=False)
         return _summary(st, c, el, warnings)
+    if op in st.library.get("components", {}):
+        return _build_component(st, c, op, st.library["components"][op], op_args, frame_boxes, depth)
+    if op in PARTS:
+        return _add_parts(st, c, op, op_args)
+    if op == "add_element":
+        el, warnings = st.add_element(c, op_args.pop("type"), op_args, checkpoint=False)
+        return _summary(st, c, el, warnings)
+    if op == "define":
+        return define(**op_args)
+    if op == "set_theme":
+        return set_theme(**op_args)
+    if op in _BATCH_TOOLS:
+        first = next(iter(inspect.signature(_ALL_TOOLS[op]["fn"]).parameters))
+        return _ALL_TOOLS[op]["fn"](**({"canvas": c["id"], **op_args} if first == "canvas" else op_args))
     if op == "add_ticks":
         return _ticks(c, op_args)
     if op == "add_frame":
@@ -3114,11 +3434,74 @@ def _exec_batch_op(st: Store, c: dict, op: str, op_args: dict, frame_boxes: dict
         return set_interaction(c["id"], **op_args)
     if op == "set_link":
         return set_link(c["id"], **op_args)
-    raise ValueError(f"unknown op '{op}'")
+    names = [*_BATCH_ADD, *_BATCH_TOOLS, *st.library.get("components", {}), "let", "repeat", "define", "set_theme",
+             "create_canvas", "add_frame", "add_button", "add_slot", "add_gauge", "add_tabs", "add_stack", "add_grid"]
+    import difflib
+    near = difflib.get_close_matches(op, names, 1, 0.6)
+    raise ValueError(f"unknown op '{op}'" + (f" - did you mean '{near[0]}'?" if near else ""))
+
+
+class _Explained(Exception):
+    pass
+
+
+def _explain(st: Store, c: dict, operations: list) -> dict:
+    """The primitive operations that ``operations`` would draw, found by drawing them and rolling back."""
+    names = {v: k for k, v in _BATCH_ADD.items()}
+    before = {e["id"] for e in c["elements"]}
+    ops: list[dict] = []
+    boxes: dict[str, list[float]] = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
+    try:
+        with _atomic_canvas_op(st, c):
+            _run_program(c, operations, _scope(st, c, boxes), lambda op, a: _exec_batch_op(st, c, op, a, boxes),
+                         (float(c["width"]), float(c["height"])), [])
+            for el in copy.deepcopy(c["elements"]):
+                if el["id"] in before:
+                    continue
+                etype = el.pop("type")
+                head = {"op": names[etype]} if etype in names else {"op": "add_element", "type": etype}
+                ops.append({**head, **{k: v for k, v in el.items() if not k.startswith("_")}})
+            made = {o["id"] for o in ops}
+            for name, targets in (c.get("states") or {}).items():
+                ops += [{"op": "set_state", "state": name, "id": eid, "props": copy.deepcopy(props)}
+                        for eid, props in targets.items() if eid in made]
+            raise _Explained
+    except _Explained:
+        return {"canvas": c["id"], "operations": ops}
 
 
 @tool
-def batch(canvas: str, operations: list[dict], compact: bool | None = None):
+def define(kind: str, name: str, spec: dict | None = None, folder: str | None = None):
+    """Make your own building block for this project; it then works like a built-in one.
+
+    kind "component": spec {"params": {"w": 320, "title": "Quest"}, "build": [batch operations]}. The build is placed
+      inside the box x / y / width / height of each use, so "50%", "fill", "right" and "100% - 40" follow its size;
+      ids stay private to each copy; {title} fills texts and expressions. Use it as {"op": "<name>", "x": .., ...}.
+    kind "frame": like a component plus "inner": [left, top, right, bottom]; use with add_frame(preset=name).
+    kind "style": {"base": "minimal", "colors": {...}, "numbers": {...}, "styles": {"button": {...}, "panel": {...}},
+      "default_quality", "frame_preset", "corner": "cut" | "round"}; use with set_theme(style_preset=name).
+      Buttons follow styles.button; slots, cards and secondary buttons follow styles.panel (or .slot, .card, .tab).
+    kind "icon": {"d": "M..", "mode": "stroke" | "fill"} on a 24 x 24 grid, or {"svg": markup or file path}.
+      folder imports every .svg of a folder at once (name is then a prefix, may be "").
+    Without spec the definition is removed. See the built-in parts with batch(..., explain=true).
+    """
+    st = store()
+    if folder:
+        if kind != "icon":
+            raise ValueError("folder works with kind 'icon'")
+        return library.import_icons(st, folder, name or "")
+    return library.define(st, kind, name, _maybe_json(spec))
+
+
+@tool
+def get_library():
+    """List the components, frames, styles and icons defined in this project, with their full definitions."""
+    lib = store().library
+    return {**{k: v for k, v in lib.items() if k != "icons"}, "icons": sorted(lib.get("icons", {}))}
+
+
+@tool
+def batch(canvas: str, operations: list[dict], compact: bool | None = None, explain: bool = False):
     """Run many drawing, layout, state, binding and interaction operations in one atomic call.
 
     Each operation is {"op": "<tool name>", ...the same arguments that tool takes, without canvas}.
@@ -3131,6 +3514,12 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
     set_binding, set_interaction, set_link.
     Container-relative placement: any add_* op accepts "in": "<frame_prefix>.inner_box" (or split region name)
     with relative x/y, "width": "fill" / "100%" / "50%", and "x": "center".
+    Any op may name another "canvas"; create_canvas, set_theme, define, scatter, path_ops, update_canvas... work too.
+    The drawing language (guide("program")): {"op": "let", "g": 16}, {"op": "repeat", "count": 5, "as": "i", "do": [...]}
+    or "over": [{...}] / data list, "when": "i < 3" on any op, "{i}" in ids and texts, and expressions in every number:
+    "x": "panel.right + g", "y": "prev.bottom + 8", "width": "50% - g", "blur": "=g/2".
+    Ops named after your own define()d components draw them. Every wrong op is reported at once.
+    explain: draw nothing and return the plain operations a composite is made of, to edit and define() as your own.
     compact: when true (or auto for >15 ops), returns a lightweight summary (frames, splits, warnings, op_count)
       so large screens do not bloat context windows while keeping key boxes and warnings immediately readable.
     """
@@ -3139,39 +3528,61 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
     operations = _maybe_json(operations)
     if not isinstance(operations, list) or not operations:
         raise ValueError("operations must be a non-empty list")
-    results = []
+    if explain:
+        return _explain(st, c, operations)
+    if not c.get("language") and re.search("[ğĞşŞıİ]", json.dumps(operations, ensure_ascii=False)):
+        c["_lang"] = "tr"
     frame_boxes: dict[str, list[float]] = {k: list(v) for k, v in (c.get("_boxes") or {}).items()}
+    open_boxes = {c["id"]: frame_boxes}
     new_frames: dict[str, list[float]] = {}
     new_splits: dict[str, list[float]] = {}
     all_warnings: list[str] = []
-    with _atomic_canvas_op(st, c):
-        for index, raw in enumerate(operations):
-            parsed_raw = _maybe_json(raw)
-            if not isinstance(parsed_raw, dict):
-                raise ValueError(f"operation {index}: must be an object with an 'op' key")
-            op_args = dict(parsed_raw)
-            op = op_args.pop("op", None)
-            if not op or not isinstance(op, str):
-                raise ValueError(f"operation {index}: missing 'op' key")
-            op_args.pop("canvas", None)
-            try:
-                res = _exec_batch_op(st, c, op, op_args, frame_boxes)
-                results.append(res)
-                if isinstance(res, dict):
-                    if op == "add_frame" and res.get("inner_box"):
-                        fk = str(op_args.get("id_prefix") or res.get("group") or f"frame_{index}")
-                        new_frames[fk] = list(res["inner_box"])
-                    elif op == "add_split" and res.get("boxes"):
-                        new_splits.update(res["boxes"])
-                    for w in res.get("warnings") or []:
-                        all_warnings.append(str(w))
-                    if res.get("note"):
-                        all_warnings.append(f"{res.get('id', op)}: {res['note']}")
-            except KeyError as exc:
-                raise ValueError(f"operation {index} ({op}): missing argument {exc}") from exc
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f"operation {index} ({op}): {exc}") from exc
-    use_compact = bool(compact) if compact is not None else (len(operations) > 15)
+    errors: list[str] = []
+    old_theme, old_library, created = copy.deepcopy(st.theme), copy.deepcopy(st.library), []
+
+    try:
+        with contextlib.ExitStack() as canvases:
+            canvases.enter_context(_atomic_canvas_op(st, c))
+
+            def one(op: str, op_args: dict) -> dict:
+                if op == "create_canvas":
+                    made = create_canvas(**op_args)
+                    created.append(made["canvas"])
+                    return made
+                target = c
+                if op_args.get("canvas") and op != "restyle":
+                    target = st.get(str(op_args.pop("canvas")))
+                    if target["id"] not in open_boxes:
+                        open_boxes[target["id"]] = {k: list(v) for k, v in (target.get("_boxes") or {}).items()}
+                        canvases.enter_context(_atomic_canvas_op(st, target))
+                boxes = open_boxes[target["id"]]
+                key = str(op_args.get("id_prefix") or "")
+                res = _exec_batch_op(st, target, op, op_args, boxes)
+                if isinstance(res, dict) and target is not c:
+                    res = {"canvas": target["id"], **res}
+                if isinstance(res, dict) and res.get("inner_box"):
+                    new_frames[key or str(res.get("id") or res.get("group"))] = list(res["inner_box"])
+                elif op == "add_split" and res.get("boxes"):
+                    new_splits.update(res["boxes"])
+                return res
+
+            results = _run_program(c, operations, _scope(st, c, frame_boxes), one,
+                                   (float(c["width"]), float(c["height"])), all_warnings, errors=errors)
+            if errors:
+                extra = f"\n({len(errors) - 8} more)" if len(errors) > 8 else ""
+                raise ValueError("\n".join(errors[:8]) + extra + "\nNothing was changed.")
+    except Exception:
+        for cid in created:
+            if cid in st.canvases:
+                st.delete_canvas(st.canvases[cid])
+        if st.theme != old_theme:
+            st.theme = old_theme
+            st.save_theme()
+        if st.library != old_library:
+            st.library = old_library
+            st.save_library()
+        raise
+    use_compact = bool(compact) if compact is not None else (len(results) > 15)
     if use_compact:
         slim = []
         for r_item in results:
@@ -3197,7 +3608,7 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
             else:
                 slim.append({k: v for k, v in r_item.items() if k not in ("results", "interactions", "links", "data", "bindings")})
         out: dict[str, Any] = {
-            "canvas": c["id"], "compact": True, "op_count": len(operations),
+            "canvas": c["id"], "compact": True, "op_count": len(results),
             "element_count": len(c["elements"]), "results": slim,
         }
         if new_frames:
@@ -3208,6 +3619,8 @@ def batch(canvas: str, operations: list[dict], compact: bool | None = None):
             out["warnings"] = sorted(set(all_warnings))[:20]
         return out
     out_full: dict[str, Any] = {"canvas": c["id"], "results": results, "element_count": len(c["elements"])}
+    if all_warnings:
+        out_full["warnings"] = sorted(set(all_warnings))[:20]
     if new_frames:
         out_full["frames"] = new_frames
     if new_splits:
@@ -4165,7 +4578,8 @@ def _over(rgba, under=(0, 0, 0)) -> tuple[float, float, float]:
 
 @tool
 def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float = 12,
-                  backdrop_color: str = "#000000", language: str | None = None, state: str | None = None):
+                  backdrop_color: str = "#000000", language: str | None = None, state: str | None = None,
+                  ignore: list[str] | None = None):
     """Automatic quality check - run it before exporting, next to looking at `preview` yourself.
 
     Reports: paint cut off at the canvas edge (shadow/glow/outline clipped), elements outside the canvas,
@@ -4182,14 +4596,24 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
     language: check a translation - "pseudo" (35% longer, accented), "pseudo-long" (100% longer) and
       "pseudo-rtl" (forced right-to-left) find clipping before translators do.
     state: check an interaction state (hover, disabled...).
+    ignore: findings you chose on purpose, so they stop coming back: a check name ("alignment") or one of its
+      elements ("contrast:watermark"). composition: neutral facts about the whole screen - empty share, the parts
+      that draw the eye first, type sizes, spacing in use. They are information for your judgement, not a score.
     """
     import numpy as np
     from .colors import parse_color as _pc
+    skip = {str(v) for v in _maybe_json(ignore) or []}
     st = store()
     c = st.get(canvas)
     issues: list[dict] = []
 
     def add(kind: str, msg: str, ids: list[str] | None = None, severity: str = "warn") -> None:
+        if kind in skip:
+            return
+        if ids:
+            ids = [i for i in ids if f"{kind}:{i}" not in skip]
+            if not ids:
+                return
         item: dict = {"severity": severity, "check": kind, "message": msg}
         if ids:
             item["ids"] = ids
@@ -4584,7 +5008,48 @@ def review_canvas(canvas: str, min_contrast: float = 4.5, min_text_size: float =
             "aa_pass": min_r >= min_contrast,
             "aaa_pass": min_r >= 7.0,
         }
+    if c["elements"]:
+        res_out["composition"] = _composition(st, c, state)
     return res_out
+
+
+def _composition(st: Store, c: dict, state: str | None) -> dict:
+    """Facts about the picture as a whole, measured on a small render."""
+    import collections
+
+    import numpy as np
+
+    from . import effects as fxlib
+    k = min(1.0, 320 / max(c["width"], c["height"]))
+    r = st.renderer(c, k, state=state)
+    img = r.render(include_background=True)
+    base = PILImage.new("RGBA", img.size, (11, 15, 23, 255))
+    lab = np.asarray(fxlib.encode_space(np.asarray(PILImage.alpha_composite(base, img).convert("RGB"), dtype=np.float64), "oklab"))
+    ground = np.median(lab.reshape(-1, 3), axis=0)
+    away = np.sqrt(((lab - ground) ** 2).sum(-1))
+    rows, cols = 18, 32
+    h, w = away.shape
+    cells = [away[h * y // rows:max(h * y // rows + 1, h * (y + 1) // rows), w * x // cols:max(w * x // cols + 1, w * (x + 1) // cols)]
+             for y in range(rows) for x in range(cols)]
+    empty = sum(float(v.std()) < 0.008 and float(v.mean()) < 0.03 for v in cells) / len(cells)
+    pull: dict[str, float] = {}
+    lefts: dict[int, list[tuple[float, float]]] = collections.defaultdict(list)
+    for el in r.canvas["elements"]:
+        if el.get("visible") is False or el.get("_decor"):
+            continue
+        x0, y0, x1, y1 = r.element_box(el)
+        name = str(el.get("group") or el["id"])
+        lefts[round(x0)].append((y0, y1))
+        part = away[max(0, int(y0 * k)):int(y1 * k) + 1, max(0, int(x0 * k)):int(x1 * k) + 1]
+        share = (x1 - x0) * (y1 - y0) / (c["width"] * c["height"])
+        if part.size and share < 0.5:
+            pull[name] = max(pull.get(name, 0.0), float(np.percentile(part, 85)) * share ** 0.35)
+    gaps = collections.Counter(round(b[0] - a[1]) for spans in lefts.values() for a, b in zip(sorted(spans), sorted(spans)[1:])
+                               if 2 <= b[0] - a[1] <= 200)
+    sizes = collections.Counter(round(float(r._nums(e).get("size") or 24), 1) for e in c["elements"] if e.get("type") == "text")
+    return {"empty_share": round(empty, 2), "strongest": [n for n, _ in sorted(pull.items(), key=lambda t: -t[1])[:3]],
+            "text_sizes": [v for v, _ in sorted(sizes.items(), reverse=True)][:8],
+            "vertical_gaps": [g for g, _ in gaps.most_common(5)]}
 
 
 def _hex(rgba) -> str:
@@ -4969,6 +5434,8 @@ def export_png(canvas: str, path: str | None = None, scales: list[float] | None 
     base = base.with_suffix("." + fmt)
     files = []
     warnings: list[str] = []
+    if c.get("background") and not include_background:
+        warnings.append("canvas background left out (transparent): pass include_background=true for the whole picture")
     if fmt == "ico":
         icon_sizes = [int(v) for v in (_maybe_json(sizes) or [16, 24, 32, 48, 64, 128, 256]) if 8 <= int(v) <= 256]
         if not icon_sizes:
@@ -5607,6 +6074,7 @@ def write_engine_helpers(engine: str, out_dir: str, roblox_ids: dict | None = No
 from .tools_workflow import *  # noqa: E402,F401,F403  (registers the workflow tools)
 from .tools_delivery import *  # noqa: E402,F401,F403  (registers the hand-off tools)
 from .tools_design import *  # noqa: E402,F401,F403  (registers guide, palettes, restyle, path ops)
+from .tools_review import *  # noqa: E402,F401,F403  (registers comparison, notes, verification, HTML import)
 from .studio_app import APP_ONLY_META as _APP_ONLY_META, STUDIO_APP_META as _STUDIO_APP_META
 
 

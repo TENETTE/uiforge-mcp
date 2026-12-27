@@ -372,7 +372,7 @@ def test_godot_and_unity_controllers_templates_hyphens_dedup_and_widgets(ws, tmp
     assert '_root.Q<Slider>("sl-gain")' in cs_ctrl
     assert '_root.Q<Toggle>("tg-mute")' in cs_ctrl
     assert '_root.Q<DropdownField>("dd-tier")' in cs_ctrl
-    assert '_data["hp"] = 100;' in cs_ctrl
+    assert 'SetData("hp", 100);' in cs_ctrl
 
     # 3. Unity uGUI: stretch/scale pins use offsetMin/offsetMax, scroll both sets horizontal=true, dropdown safe
     s.add_rect("hud-screen", 300, 40, 200, 60, fill="#22c55e", id="stretch_box")

@@ -1035,7 +1035,7 @@ def test_add_svg_import(ws):
            '<g transform="translate(2 2)"><rect x="0" y="0" width="20" height="20" fill="#ff0000" stroke="none"/></g>'
            '<circle cx="12" cy="12" r="4"/><text>x</text></svg>')
     r = s.add_svg("a", svg, 0, 0, 96, 96, color="#00ff00", group="logo")
-    assert len(r["ids"]) == 2 and any("text" in n for n in r["notes"])
+    assert len(r["ids"]) == 3 and s.store().get("a")["elements"][-1]["text"] == "x"
     px = render("a")
     assert tuple(px[20, 20][:3]) == (255, 0, 0)
     assert px[48, 64][1] > 200

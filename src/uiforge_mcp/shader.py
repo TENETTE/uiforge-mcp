@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from functools import lru_cache
 
 import numpy as np
@@ -18,7 +19,8 @@ from . import gpu
 from .colors import parse_color
 
 MAX_CODE = 6000
-MAX_STATEMENTS = 80
+MAX_STATEMENTS = 300
+TEXTURE_FUNCS = ("tex_r", "tex_g", "tex_b", "tex_a")
 MAX_WORK = 85e6
 GPU_WORK_FACTOR = 20
 
@@ -192,10 +194,29 @@ INPUTS = ("x", "y", "u", "v", "w", "h", "px", "pi", "d", "edge")
 OUTPUTS = ("r", "g", "b", "a")
 
 
+_LOOP = re.compile(r"^\s*for\s+([A-Za-z]\w*)\s+in\s+range\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)\s*:\s*(.+)$")
+
+
+def _unroll(code: str) -> str:
+    """``for i in range(6): a = a + ...; b = ...`` on one line becomes its statements, repeated."""
+    out = []
+    for line in code.splitlines():
+        m = _LOOP.match(line)
+        if not m:
+            out.append(line)
+            continue
+        first, last = (0, int(m[2])) if m[3] is None else (int(m[2]), int(m[3]))
+        if last - first > 64:
+            raise ValueError("shader code: a loop may run at most 64 times")
+        out += [re.sub(rf"\b{m[1]}\b", str(i), m[4]) for i in range(first, last)]
+    return "\n".join(out)
+
+
 @lru_cache(maxsize=256)
 def _parse_and_validate(code: str):
     if len(code) > MAX_CODE:
         raise ValueError(f"shader code is over {MAX_CODE} characters")
+    code = _unroll(code)
     try:
         lines = (ln.strip() for ln in code.replace(";", "\n").splitlines())
         tree = ast.parse("\n".join(lines), mode="exec")
@@ -214,8 +235,9 @@ def _parse_and_validate(code: str):
         if isinstance(node, ast.Compare) and len(node.ops) != 1:
             raise ValueError("shader code: chained comparisons (e.g. 0 < u < 1) are not supported; use (0 < u) & (u < 1)")
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in FUNCS or node.keywords:
-                raise ValueError(f"shader code: unknown function. Available: {', '.join(sorted(FUNCS))}")
+            if not isinstance(node.func, ast.Name) or node.func.id not in (*FUNCS, *TEXTURE_FUNCS) or node.keywords:
+                raise ValueError(f"shader code: unknown function. Available: {', '.join(sorted(FUNCS))}, and "
+                                 f"{', '.join(TEXTURE_FUNCS)}(u, v) with an \"image\"")
         if isinstance(node, ast.Constant):
             if not isinstance(node.value, (int, float)) or isinstance(node.value, bool):
                 raise ValueError("shader code: only number constants (put colours in params)")
@@ -246,6 +268,8 @@ def _cost(tree) -> float:
                 units += 4.0
             elif name in ("noise", "rand"):
                 units += 1.0
+            elif name in TEXTURE_FUNCS:
+                units += 0.5
     return units
 
 
@@ -524,6 +548,42 @@ def _cuda_kernel(code: str, param_names: tuple[str, ...], has_sdf: bool, want_he
         return None
 
 
+def _texture_funcs(spec: dict) -> dict:
+    """Bilinear samplers of the fill's picture: tex_r(u, v)... with 0..1 coordinates, clamped at the edges."""
+    tex = spec.get("_texture")
+    if tex is None:
+        if not spec.get("image"):
+            raise ValueError('shader code uses tex_*(u, v): add "image": "<path>" to the fill')
+        from pathlib import Path
+
+        from PIL import Image
+        path = Path(str(spec["image"])).expanduser()
+        if not path.is_file():
+            raise ValueError(f"shader image not found: {path.resolve()} - use an absolute path")
+        with Image.open(path) as im:
+            im = im.convert("RGBA")
+            im.thumbnail((2048, 2048))
+            tex = np.asarray(im, dtype=np.float32) / np.float32(255.0)
+    th, tw = tex.shape[:2]
+
+    def sampler(channel: int):
+        plane = tex[..., channel]
+
+        def sample(u, v):
+            fx = np.clip(np.asarray(u, dtype=np.float32) * tw - np.float32(0.5), 0, tw - 1)
+            fy = np.clip(np.asarray(v, dtype=np.float32) * th - np.float32(0.5), 0, th - 1)
+            fx, fy = np.broadcast_arrays(np.nan_to_num(fx), np.nan_to_num(fy))
+            ix, iy = fx.astype(np.int32), fy.astype(np.int32)
+            jx, jy = np.minimum(ix + 1, tw - 1), np.minimum(iy + 1, th - 1)
+            ax, ay = fx - ix, fy - iy
+            top = plane[iy, ix] * (1 - ax) + plane[iy, jx] * ax
+            low = plane[jy, ix] * (1 - ax) + plane[jy, jx] * ax
+            return (top * (1 - ay) + low * ay).astype(np.float32)
+        return sample
+
+    return {name: sampler(i) for i, name in enumerate(TEXTURE_FUNCS)}
+
+
 def _env(params: dict, colors: dict) -> dict:
     env: dict = {}
     for key, value in (params or {}).items():
@@ -551,8 +611,9 @@ def evaluate_surface(spec: dict, size: tuple[int, int], box_px, k: float, colors
         empty_h = np.zeros((max(0, h_px), max(0, w_px)), dtype=np.float32) if (want_height and has_height) else None
         return empty_rgba, empty_h
     n_pix = w_px * h_px
-    backend = gpu.backend_name(n_pix)
-    xp = gpu.module_for(n_pix)
+    sampled = "tex_" in code_str
+    backend = "cpu" if sampled else gpu.backend_name(n_pix)
+    xp = np if sampled else gpu.module_for(n_pix)
     use_gpu = (xp is not np) or (backend == "wgpu")
     budget = MAX_WORK * (GPU_WORK_FACTOR if use_gpu else 1)
     if units * n_pix > budget:
@@ -609,6 +670,8 @@ def evaluate_surface(spec: dict, size: tuple[int, int], box_px, k: float, colors
         edge_arr = xp.clip(d_arr / np.float32(max(1.0, min(bw_u, bh_u) * 0.25)), np.float32(0.0), np.float32(1.0))
         ns = {"__builtins__": {}}
         ns.update(_funcs(xp))
+        if sampled:
+            ns.update(_texture_funcs(spec))
         ns.update(env)
         ns.update({
             "x": x_u, "y": y_u,

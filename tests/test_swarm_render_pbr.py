@@ -499,9 +499,11 @@ def test_frames_compact_sizes_no_crash_valid_inner_and_alpha_accent(ws, preset):
         rendered = s.store().renderer(c, 1.0).render()
         assert rendered.size == (w + 40, h + 40)
 
-    # Corner filigree must not contain the degenerate self-loop segment
+    # The corner ornament is one closed shape, mirrored on its diagonal
     d = frames._filigree_corner_path(0, 0, 1, 1, 20)
-    assert "0.24" not in d and d.count("6.00 6.00") == 1
+    nums = [float(v) for v in d.replace(",", " ").split() if v not in "MLCZ"]
+    pts = list(zip(nums[::2], nums[1::2]))
+    assert d.endswith("Z") and all((y, x) in pts for x, y in pts)
 
 
 # ---------------------------------------------------------------------------

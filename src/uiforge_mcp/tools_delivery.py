@@ -15,6 +15,7 @@ from typing import Any
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
+from . import bindgen
 from . import export as ex
 from . import shaping
 from .colors import parse_color, to_hex
@@ -22,6 +23,7 @@ from .render import TextLayout, _stroke_specs, resolve_style
 from .server import (Image, _gradient_blocks, _label_font, _maybe_json, _out_dir, _out_path, _png_bytes,
                      backdrop, store, tool)
 from .store import slugify
+from .widgets import live_items
 
 __all__ = ["preview_nine_slice", "export_spec", "export_theme", "set_link", "set_interaction", "set_binding",
            "live_preview", "export_prototype", "export_screen", "export_project"]
@@ -536,20 +538,24 @@ def set_link(canvas: str, id: str, target: str | None, mode: str = "navigate"):
 @tool
 def set_interaction(canvas: str, id: str, trigger: str, action: str, animation: str | None = None,
                     state: str | None = None, target: str | None = None, delay: float = 0,
-                    sfx: str | None = None, data: dict | None = None, remove: bool = False):
+                    sfx: str | None = None, data: dict | None = None, when: str | None = None,
+                    remove: bool = False):
     """A state machine for the canvas: when `trigger` happens on `id`, do `action`. Rules run in
     export_web and export_react, are listed in export_animation(format="json"), and generate controller
     scripts in export_screen (Unity, Godot, Roblox).
 
     id: an element id, "group:<name>", or "canvas" (for load / key / end triggers).
     trigger: "load", "hover", "leave", "press", "release", "click", "key:<Key>" (e.g. "key:Escape",
-      "key:ArrowDown"), or "end:<animation>" (when that animation finishes - chain animations).
+      "key:ArrowDown"), "end:<animation>" (when that animation finishes - chain animations), "timer:<seconds>"
+      (repeats) or "change:<data key>" (when that value changes); timer / change / load / end use id "canvas".
     action: "play" / "stop" an animation (it no longer autoplays once a rule plays it; restarts on each
       play), "set_state" / "clear_state" / "toggle_state" a canvas state (set_state looks: selected, open,
       muted, tab=2...), "set_data" (merges `data` dict into canvas reactive variables), "reset_data"
       (restores initial canvas defaults), "navigate" / "overlay" to another canvas, "back", or "url".
     delay: seconds before the action. sfx: optional sound / haptic event id (e.g. "ui_click", "ui_hover").
     data: dict of variable updates when action="set_data", e.g. {"volume": 80, "selected_weapon": "Railgun"}.
+      A value starting with "=" is calculated from the live data: {"hp": "=max(hp - 10, 0)", "open": "=not open"}.
+    when: only act while this expression is true, e.g. "gold >= 50 and not locked".
     remove=true deletes the rule with this id + trigger + action."""
     st = store()
     c = st.get(canvas)
@@ -578,8 +584,13 @@ def set_interaction(canvas: str, id: str, trigger: str, action: str, animation: 
                 raise ValueError(f"no group '{id[6:]}' on canvas '{c['id']}'")
         else:
             id = st.find(c, id)["id"]
-    if trigger not in _TRIGGERS and not re.match(r"^(key:.+|end:.+)$", trigger):
-        raise ValueError(f"trigger must be one of {', '.join(_TRIGGERS)}, key:<Key> or end:<animation>")
+    if trigger not in _TRIGGERS and not re.match(r"^(key:.+|end:.+|change:[A-Za-z_]\w*|timer:\d+(\.\d+)?)$", trigger):
+        raise ValueError(f"trigger must be one of {', '.join(_TRIGGERS)}, key:<Key>, end:<animation>, timer:<seconds> "
+                         "or change:<data key>")
+    if trigger.startswith("timer:") and float(trigger[6:]) < 0.05:
+        raise ValueError("timer needs at least 0.05 seconds")
+    from .binding import eval_expr
+    live = c.get("data") or {}
     if trigger.startswith("end:"):
         trigger = "end:" + st.get_animation(c, trigger[4:])[0]
     if action not in _ACTIONS:
@@ -608,7 +619,16 @@ def set_interaction(canvas: str, id: str, trigger: str, action: str, animation: 
         parsed_data = _maybe_json(data)
         if not isinstance(parsed_data, dict) or not parsed_data:
             raise ValueError('action "set_data" needs data={...} dictionary of variable updates')
-        rule["data"] = parsed_data
+        rule["data"] = {}
+        for key, value in parsed_data.items():
+            if isinstance(value, str) and value.startswith("="):
+                value = {"expr": value[1:].strip()}
+            if isinstance(value, dict):
+                eval_expr(str(value.get("expr") or ""), live)
+            rule["data"][str(key)] = value
+    if when:
+        eval_expr(str(when), live)
+        rule["when"] = str(when)
     if delay:
         rule["delay"] = max(0.0, float(delay))
     if sfx:
@@ -616,9 +636,9 @@ def set_interaction(canvas: str, id: str, trigger: str, action: str, animation: 
         if not sfx_clean:
             raise ValueError("sfx must be a sound event name like 'ui_click' or 'hover_tick'")
         rule["sfx"] = sfx_clean
-    key = (id, trigger, action, rule.get("animation"), rule.get("state"))
+    key = (id, trigger, action, rule.get("animation"), rule.get("state"), rule.get("when"))
     rows = [r for r in (c.get("interactions") or [])
-            if (r["id"], r["trigger"], r["action"], r.get("animation"), r.get("state")) != key]
+            if (r["id"], r["trigger"], r["action"], r.get("animation"), r.get("state"), r.get("when")) != key]
     if not remove:
         rows.append(rule)
     if rows:
@@ -1079,7 +1099,7 @@ def _write_godot(c: dict, nodes: list, folder: Path, res: str, name: str, colors
                      f'[node name="Content" type="{box_type}" parent="{nid}"]',
                      "size_flags_horizontal = 3",
                      f"theme_override_constants/separation = {int(round(float(el.get('gap', 8))))}", ""]
-            for i, raw_item in enumerate(el.get("items") or []):
+            for i, raw_item in enumerate(live_items(el)):
                 title = (raw_item.get("title") or raw_item.get("label") or f"Item {i + 1}") if isinstance(raw_item, dict) else str(raw_item)
                 body += [f'[node name="Item{i}" type="Label" parent="{nid}/Content"]',
                          f'text = {json.dumps(str(title), ensure_ascii=False)}',
@@ -1182,6 +1202,32 @@ def _udim_axis(pin: str, a0: float, a1: float, size: float) -> tuple[str, str]:
     return f"0, {a0:.1f}", f"0, {length:.1f}"
 
 
+def _roblox_live(c: dict, nodes: list, names: dict[str, str], colors: dict) -> list[str]:
+    """Data as attributes of the ScreenGui: any script sets gui:SetAttribute("hp", 40) and the screen follows."""
+    rows = [r for r in bindgen.rules(c, nodes) if bindgen.supported(r, "roblox")]
+    data = {k: v for k, v in (c.get("data") or {}).items() if isinstance(v, (str, int, float, bool))}
+    if not rows:
+        return []
+    out = [bindgen.LUAU_RUNTIME.rstrip(), ""]
+    out += [f"gui:SetAttribute({bindgen.quote(k)}, {bindgen.quote(v) if isinstance(v, str) else str(v).lower() if isinstance(v, bool) else v})"
+            for k, v in data.items()]
+    out += ["local function D(key) return gui:GetAttribute(key) end", "local function refresh()"]
+    for r in rows:
+        n, g, prop = names[r["node"]["id"]], bindgen.geometry(r), r["prop"]
+        v = bindgen.code(r, lambda k: f"D({bindgen.quote(k)})", "E.", c.get("data") or {}, colors)
+        out.append("\t" + {
+            "text": f"{n}.Text = E.S({v})",
+            "width": f"{n}.Size = UDim2.new({n}.Size.X.Scale, math.max(0, E.N({v}) * {g['sx']:.6g}), {n}.Size.Y.Scale, {n}.Size.Y.Offset)",
+            "height": f"{n}.Size = UDim2.new({n}.Size.X.Scale, {n}.Size.X.Offset, {n}.Size.Y.Scale, math.max(0, E.N({v}) * {g['sy']:.6g}))",
+            "x": f"{n}.Position = UDim2.new({n}.Position.X.Scale, E.N({v}) + {g['dx']:.6g}, {n}.Position.Y.Scale, {n}.Position.Y.Offset)",
+            "y": f"{n}.Position = UDim2.new({n}.Position.X.Scale, {n}.Position.X.Offset, {n}.Position.Y.Scale, E.N({v}) + {g['dy']:.6g})",
+            "rotation": f"{n}.Rotation = E.N({v}) - {g['angle']:.6g}",
+            "visible": f"{n}.Visible = E.B({v})",
+        }.get(prop, f"{n}.{'TextTransparency' if r['node']['kind'] == 'text' else 'ImageTransparency'} = 1 - math.clamp(E.N({v}), 0, 1)"
+              if prop.endswith("opacity") else f"{n}.TextColor3 = Color3.fromHex(E.S({v}))"))
+    return out + ["end", "gui.AttributeChanged:Connect(refresh)", "refresh()", ""]
+
+
 def _write_roblox(c: dict, nodes: list, folder: Path, name: str, colors: dict) -> Path:
     W, H = float(c["width"]), float(c["height"])
     lines = [f"-- {name}  -  generated by uiforge-mcp from canvas '{c['id']}' ({int(W)}x{int(H)})",
@@ -1214,12 +1260,14 @@ def _write_roblox(c: dict, nodes: list, folder: Path, name: str, colors: dict) -
               "bindCamera()",
               "workspace:GetPropertyChangedSignal(\"CurrentCamera\"):Connect(bindCamera)", ""]
     z = 1
+    names: dict[str, str] = {}
     for node in nodes:
         x0, y0, x1, y1 = _widget_ctrl_box(node)
         pin = node["pin"]
         px, sx = _udim_axis(pin.get("x", "left"), x0, x1, W)
         py, sy = _udim_axis(pin.get("y", "top"), y0, y1, H)
         var = "n" + str(z)
+        names[node["id"]] = var
         nid_q = json.dumps(node["id"], ensure_ascii=False)
         if node["kind"] == "image":
             lines += [f'local {var} = Instance.new("ImageLabel")', f"{var}.Name = {nid_q}",
@@ -1271,7 +1319,7 @@ def _write_roblox(c: dict, nodes: list, folder: Path, name: str, colors: dict) -
                 f"{var}l.Padding = UDim.new(0, {int(round(float(el.get('gap', 8))))})",
                 f"{var}l.Parent = {var}",
             ]
-            for i, raw_item in enumerate(el.get("items") or []):
+            for i, raw_item in enumerate(live_items(el)):
                 title = (raw_item.get("title") or raw_item.get("label") or f"Item {i + 1}") if isinstance(raw_item, dict) else str(raw_item)
                 lines += [
                     f'local {var}_i{i} = Instance.new("TextLabel")',
@@ -1341,6 +1389,7 @@ def _write_roblox(c: dict, nodes: list, folder: Path, name: str, colors: dict) -
         lines += [f"{var}.Position = UDim2.new({px}, {py})", f"{var}.Size = UDim2.new({sx}, {sy})",
                   f"{var}.ZIndex = {z}", f"{var}.Parent = root", ""]
         z += 1
+    lines += _roblox_live(c, nodes, names, colors)
     lines += ['gui.Parent = player:WaitForChild("PlayerGui")', ""]
     out = folder / f"{name}.client.luau"
     out.write_text("\n".join(lines), encoding="utf-8")
@@ -1418,7 +1467,7 @@ def _write_unity(c: dict, nodes: list, folder: Path, name: str, colors: dict) ->
             ]
             mode = {"horizontal": "Horizontal", "both": "VerticalAndHorizontal"}.get(str(el.get("direction", "vertical")).lower(), "Vertical")
             uxml.append(f'        <ui:ScrollView name="{nid_x}" class="{cls}" mode="{mode}">')
-            for i, raw_item in enumerate(el.get("items") or []):
+            for i, raw_item in enumerate(live_items(el)):
                 title = (raw_item.get("title") or raw_item.get("label") or f"Item {i + 1}") if isinstance(raw_item, dict) else str(raw_item)
                 uxml.append(f'            <ui:Label name="{nid_x}_item_{i}" text="{html.escape(str(title), quote=True)}" />')
             uxml.append("        </ui:ScrollView>")
@@ -1490,6 +1539,12 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
     if not (ix or data or binds or focus or inputs or sliders or toggles or dropdowns):
         return None
     node_ids = {n["id"]: _ident_node(n["id"]) for n in nodes}
+    from .binding import gdscript_expr
+    live = {}
+    for rule in ix:
+        wanted = [v["expr"] for v in (rule.get("data") or {}).values() if isinstance(v, dict) and "expr" in v]
+        for e in [*wanted, *([rule["when"]] if rule.get("when") else [])]:
+            live[e] = gdscript_expr(e, theme_colors=colors)
     lines = [
         f"# {name}_controller.gd  -  generated by uiforge-mcp from canvas '{c['id']}'",
         "extends Control", "",
@@ -1498,9 +1553,19 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         "signal state_changed(state_name: String, active: bool)", "",
         f"var data: Dictionary = {json.dumps(data, ensure_ascii=False)}",
         f"var _defaults: Dictionary = {json.dumps(data, ensure_ascii=False)}",
-        "var _states: Dictionary = {}", "",
+        "var _states: Dictionary = {}",
+        *(["var _exprs: Dictionary = {", *(f"\t{json.dumps(e, ensure_ascii=False)}: func(): return {code}," for e, code in live.items()), "}"]
+          if live else []), "",
         "func _ready() -> void:",
     ]
+    for rule in ix:
+        packed = json.dumps(rule, ensure_ascii=False)
+        if rule["trigger"].startswith("timer:"):
+            lines += [f"\tvar t_{ix.index(rule)} := Timer.new()", f"\tt_{ix.index(rule)}.wait_time = {float(rule['trigger'][6:]):g}",
+                      f"\tt_{ix.index(rule)}.timeout.connect(func(): _run_rule({packed}))",
+                      f"\tadd_child(t_{ix.index(rule)}); t_{ix.index(rule)}.start()"]
+        elif rule["trigger"] == "load":
+            lines.append(f"\t_run_rule.call_deferred({packed})")
     valid_focus = [node_ids[f] for f in focus if f in node_ids]
     if valid_focus:
         for i, nid in enumerate(valid_focus):
@@ -1625,10 +1690,14 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
             f"\tif dd_{gv} is OptionButton:",
             f"\t\tdd_{gv}.item_selected.connect(func(i): set_data({{{bkey_q}: dd_{gv}.get_item_text(i)}}))",
         ]
+    watched = [r for r in ix if r["trigger"].startswith("change:")]
     lines += ["\tset_data(data)", ""]
     lines += [
         "func set_data(patch: Dictionary) -> void:",
+        *(["\tvar changed: Array = patch.keys().filter(func(k): return data.get(k) != patch[k])"] if watched else []),
         "\tdata.merge(patch, true)",
+        *(f'\tif {json.dumps(r["trigger"][7:])} in changed: _run_rule.call_deferred({json.dumps(r, ensure_ascii=False)})'
+          for r in watched),
     ]
     for n in nodes:
         if n["kind"] == "text" and "{" in str((n.get("el") or {}).get("text", "")):
@@ -1694,6 +1763,7 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
             lines.append(f'\t\tif k == {json.dumps(kname)}: _run_rule({json.dumps(kr, ensure_ascii=False)})')
     lines += [
         "", "func _run_rule(rule: Dictionary) -> void:",
+        *(['\tif rule.has("when") and not _exprs[rule["when"]].call(): return'] if live else []),
         '\tif rule.has("sfx"): sfx_requested.emit(str(rule["sfx"]))',
         '\tvar act := str(rule.get("action", ""))',
         '\tif act in ["navigate", "overlay", "back", "url"]: navigate_requested.emit(str(rule.get("target", "back")), act)',
@@ -1703,7 +1773,11 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         '\t\tvar on := not _states.get(rule["state"], false)',
         '\t\t_states[rule["state"]] = on; state_changed.emit(rule["state"], on)',
         '\telif act == "set_data" and rule.has("data") and rule["data"] is Dictionary:',
-        '\t\tset_data(rule["data"])',
+        *(['\t\tvar patch := {}',
+           '\t\tfor k in rule["data"]:',
+           '\t\t\tvar v = rule["data"][k]',
+           '\t\t\tpatch[k] = _exprs[v["expr"]].call() if v is Dictionary else v',
+           '\t\tset_data(patch)'] if live else ['\t\tset_data(rule["data"])']),
         '\telif act == "reset_data":',
         '\t\tdata = _defaults.duplicate(true); set_data(data)',
         "",
@@ -1718,6 +1792,7 @@ def _write_godot_controller(c: dict, nodes: list, folder: Path, name: str, color
         '\t\tout_s += digits[i]',
         '\treturn sign_s + out_s + (("." + parts[1]) if parts.size() > 1 else "")',
     ]
+    lines += ["", "# uiforge:keep - your own functions here survive the next export", "", "# uiforge:end"]
     out = folder / f"{name}_controller.gd"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -1771,6 +1846,7 @@ def _write_unity_controller(c: dict, nodes: list, folder: Path, name: str) -> Pa
         f"// {cls}.cs  -  generated by uiforge-mcp from canvas '{c['id']}'",
         "using System;",
         "using System.Collections.Generic;",
+        "using UIForge.Runtime;",
         "using UnityEngine;",
         "using UnityEngine.UIElements;", "",
         "[RequireComponent(typeof(UIDocument))]",
@@ -1782,10 +1858,12 @@ def _write_unity_controller(c: dict, nodes: list, folder: Path, name: str) -> Pa
         "    private VisualElement _root;",
         "    private readonly Dictionary<string, object> _data = new Dictionary<string, object>();",
         "    private readonly Dictionary<string, object> _defaults = new Dictionary<string, object>();",
-        "    private readonly HashSet<string> _states = new HashSet<string>();", "",
+        "    private readonly HashSet<string> _states = new HashSet<string>();",
+        "    private readonly Dictionary<string, Action> _changed = new Dictionary<string, Action>();", "",
         "    private void OnEnable()",
         "    {",
         "        _root = GetComponent<UIDocument>().rootVisualElement;",
+        "        _changed.Clear();",
     ]
     for k, v in data.items():
         lit = _cs_lit(v)
@@ -1809,12 +1887,22 @@ def _write_unity_controller(c: dict, nodes: list, folder: Path, name: str) -> Pa
             st_s = _cs_str(rule["state"])
             body = f'{sfx_call}bool on = !_states.Contains("{st_s}"); if (on) _states.Add("{st_s}"); else _states.Remove("{st_s}"); OnStateChanged?.Invoke("{st_s}", on);'
         elif act == "set_data" and isinstance(rule.get("data"), dict):
-            assigns = " ".join(f'_data["{_cs_str(dk)}"] = {_cs_lit(dv)};' for dk, dv in rule["data"].items())
-            body = f"{sfx_call}{assigns} Refresh();"
+            assigns = " ".join(f'SetData("{_cs_str(dk)}", {_unity_live(dv["expr"]) if isinstance(dv, dict) else _cs_lit(dv)});'
+                               for dk, dv in rule["data"].items())
+            body = f"{sfx_call}{assigns}"
         elif act == "reset_data":
             body = f"{sfx_call}_data.Clear(); foreach (var kv in _defaults) _data[kv.Key] = kv.Value; Refresh();"
         else:
             body = f'{sfx_call}// action: {act}'
+        if rule.get("when"):
+            body = f"if (E.B({_unity_live(rule['when'])})) {{ {body} }}"
+        if rule["trigger"].startswith("timer:"):
+            lines.append(f"        _root.schedule.Execute(() => {{ {body} }}).Every({int(float(rule['trigger'][6:]) * 1000)});")
+        elif rule["trigger"] == "load":
+            lines.append(f"        _root.schedule.Execute(() => {{ {body} }});")
+        elif rule["trigger"].startswith("change:"):
+            ck = _cs_str(rule["trigger"][7:])
+            lines.append(f'        {{ Action a; _changed.TryGetValue("{ck}", out a); _changed["{ck}"] = a + (() => {{ {body} }}); }}')
         if rule["trigger"] == "click":
             vname = f"el_{_cs_var(tgt, 'n')}"
             if vname not in declared_clicks:
@@ -1855,7 +1943,15 @@ def _write_unity_controller(c: dict, nodes: list, folder: Path, name: str) -> Pa
     lines += [
         "        Refresh();",
         "    }", "",
-        "    public void SetData(string key, object value) { _data[key] = value; Refresh(); }", "",
+        "    private object V(string key) { object v; return _data.TryGetValue(key, out v) ? v : null; }", "",
+        "    public void SetData(string key, object value)",
+        "    {",
+        "        bool same = E.S(V(key)) == E.S(value);",
+        "        _data[key] = value;",
+        "        Refresh();",
+        "        Action react;",
+        "        if (!same && _changed.TryGetValue(key, out react)) react();",
+        "    }", "",
         "    public void Refresh()",
         "    {",
     ]
@@ -1867,9 +1963,88 @@ def _write_unity_controller(c: dict, nodes: list, folder: Path, name: str) -> Pa
                 f'        var lbl_{tid} = _root.Q<Label>("{_cs_str(n["id"])}");',
                 f'        if (lbl_{tid} != null) {{ string s = "{tpl}"; foreach (var kv in _data) s = s.Replace("{{" + kv.Key + "}}", kv.Value?.ToString() ?? ""); lbl_{tid}.text = s; }}',
             ]
-    for b in binds:
-        lines.append(f'        // binding: {b["target"]}.{b["property"]} = {b["expr"]}')
-    lines += ["    }", "}"]
+    lines += [f"        {line}" for line in _unity_refresh(c, nodes)]
+    lines += ["    }", "", "    // uiforge:keep - your own members here survive the next export", "", "    // uiforge:end", "}"]
+    (folder / "UiForgeExpr.cs").write_text(bindgen.CS_RUNTIME, encoding="utf-8")
+    out = folder / f"{cls}.cs"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def _unity_live(expr: str) -> str:
+    return bindgen.call_expr(expr, lambda k: f"V({bindgen.quote(k)})", "E.")
+
+
+def _unity_value(rule: dict, c: dict) -> str:
+    return bindgen.code(rule, lambda k: f"V({bindgen.quote(k)})", "E.", c.get("data") or {}, store().renderer(c).colors)
+
+
+def _unity_refresh(c: dict, nodes: list) -> list[str]:
+    """UI Toolkit statements for every set_binding rule ({placeholders} are handled by the caller)."""
+    out = []
+    for i, r in enumerate(r for r in bindgen.rules(c, nodes) if "expr" in r and bindgen.supported(r, "unity")):
+        v, g, prop = _unity_value(r, c), bindgen.geometry(r), r["prop"]
+        kind = "Label" if r["node"]["kind"] == "text" else "VisualElement"
+        body = {
+            "text": f"b{i}.text = E.S({v});",
+            "width": f"b{i}.style.width = Mathf.Max(0f, (float)(E.N({v}) * {g['sx']:.6g}));",
+            "height": f"b{i}.style.height = Mathf.Max(0f, (float)(E.N({v}) * {g['sy']:.6g}));",
+            "x": f"b{i}.style.left = (float)(E.N({v}) + {g['dx']:.6g});",
+            "y": f"b{i}.style.top = (float)(E.N({v}) + {g['dy']:.6g});",
+            "rotation": (f"b{i}.style.transformOrigin = new TransformOrigin(Length.Percent({g['px'] * 100:.5g}f), Length.Percent({g['py'] * 100:.5g}f)); "
+                         f"b{i}.style.rotate = new Rotate(Angle.Degrees((float)(E.N({v}) - {g['angle']:.6g})));"),
+            "visible": f"b{i}.style.display = E.B({v}) ? DisplayStyle.Flex : DisplayStyle.None;",
+            "opacity": f"b{i}.style.opacity = (float)E.N({v});", "style.opacity": f"b{i}.style.opacity = (float)E.N({v});",
+        }.get(prop, f"Color c{i}; if (ColorUtility.TryParseHtmlString(E.S({v}), out c{i})) b{i}.style.color = c{i};")
+        out += [f'var b{i} = _root.Q<{kind}>("{_cs_str(r["node"]["id"])}");', f"if (b{i} != null) {{ {body} }}"]
+    return out
+
+
+def _write_ugui_bindings(c: dict, nodes: list, folder: Path, name: str) -> Path | None:
+    """Runtime component that keeps a built uGUI canvas in sync with its data."""
+    rows = [r for r in bindgen.rules(c, nodes) if bindgen.supported(r, "unity-ugui")]
+    if not rows:
+        return None
+    cls = _pascal_id(name) + "Bindings"
+
+    def literal(v: Any) -> str:
+        return bindgen.quote(v) if isinstance(v, str) else ("true" if v else "false") if isinstance(v, bool) else (
+            f"{float(v)!r}" if isinstance(v, (int, float)) else '""')
+
+    body = []
+    for i, r in enumerate(rows):
+        v, g, prop = _unity_value(r, c), bindgen.geometry(r), r["prop"]
+        x0, y0, _, _ = r["node"]["box"]
+        rt = f"((RectTransform)t{i})"
+        act = {
+            "text": f"t{i}.GetComponent<Text>().text = E.S({v});",
+            "width": f"{rt}.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, Mathf.Max(0f, (float)(E.N({v}) * {g['sx']:.6g})));",
+            "height": f"{rt}.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(0f, (float)(E.N({v}) * {g['sy']:.6g})));",
+            "x": f"{rt}.anchoredPosition = Home(t{i}) + new Vector2((float)(E.N({v}) + {g['dx'] - x0:.6g}), {rt}.anchoredPosition.y - Home(t{i}).y);",
+            "y": f"{rt}.anchoredPosition = Home(t{i}) + new Vector2({rt}.anchoredPosition.x - Home(t{i}).x, -(float)(E.N({v}) + {g['dy'] - y0:.6g}));",
+            "rotation": f"t{i}.localEulerAngles = new Vector3(0f, 0f, -(float)(E.N({v}) - {g['angle']:.6g}));",
+            "visible": f"t{i}.gameObject.SetActive(E.B({v}));",
+        }.get(prop)
+        if act is None:
+            act = (f"var g{i} = t{i}.GetComponent<Graphic>(); var k{i} = g{i}.color; k{i}.a = (float)E.N({v}); g{i}.color = k{i};"
+                   if prop.endswith("opacity") else
+                   f"Color k{i}; if (ColorUtility.TryParseHtmlString(E.S({v}), out k{i})) t{i}.GetComponent<Graphic>().color = k{i};")
+        if prop == "rotation":
+            act = f"{rt}.pivot = new Vector2({g['px']:.5g}f, {1 - g['py']:.5g}f); " + act
+        body += [f'        var t{i} = transform.Find("{_cs_str(r["node"]["id"])}");', f"        if (t{i} != null) {{ {act} }}"]
+    lines = [f"// {cls}.cs - generated by uiforge-mcp. Runtime data bindings; the builder adds it to the canvas.",
+             "using System.Collections.Generic;", "using UIForge.Runtime;", "using UnityEngine;", "using UnityEngine.UI;", "",
+             f"public class {cls} : MonoBehaviour", "{",
+             "    readonly Dictionary<string, object> _data = new Dictionary<string, object> {",
+             *(f"        {{ {bindgen.quote(k)}, {literal(v)} }}," for k, v in (c.get("data") or {}).items()
+               if isinstance(v, (str, int, float, bool))),
+             "    };", "    readonly Dictionary<Transform, Vector2> _home = new Dictionary<Transform, Vector2>();", "",
+             "    object V(string key) { object v; return _data.TryGetValue(key, out v) ? v : null; }",
+             "    Vector2 Home(Transform t) { Vector2 p; if (!_home.TryGetValue(t, out p)) _home[t] = p = ((RectTransform)t).anchoredPosition; return p; }",
+             "    void Start() { Refresh(); }",
+             "    public void SetData(string key, object value) { _data[key] = value; Refresh(); }", "",
+             "    public void Refresh()", "    {", *body, "    }", "}"]
+    (folder / "UiForgeExpr.cs").write_text(bindgen.CS_RUNTIME, encoding="utf-8")
     out = folder / f"{cls}.cs"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -2100,7 +2275,7 @@ def _write_unreal_umg(c: dict, nodes: list, folder: Path, name: str, colors: dic
                 "password": str(el.get("input_type", "")).lower() == "password",
                 "direction": str(el.get("direction", "vertical")).lower(),
                 "items": [(it.get("title") or it.get("label") or str(it)) if isinstance(it, dict) else str(it)
-                          for it in (el.get("items") or [])],
+                          for it in (live_items(el))],
                 "min": float(el.get("min", 0.0)),
                 "max": float(el.get("max", 100.0)),
                 "step": float(el.get("step", 1.0)),
@@ -2318,6 +2493,35 @@ if __name__ == "__main__":
     return out
 
 
+_KEEP = re.compile(r"^[^\n]*uiforge:keep[^\n]*\n(.*?)^[^\n]*uiforge:end[^\n]*$", re.S | re.M)
+
+
+def _kept_regions(folder: Path) -> dict[str, str]:
+    """Hand-written code between the uiforge:keep and uiforge:end comments of earlier exports."""
+    out = {}
+    for path in folder.iterdir():
+        if path.suffix in (".gd", ".cs", ".luau"):
+            m = _KEEP.search(path.read_text(encoding="utf-8", errors="replace"))
+            if m and m[1].strip():
+                out[path.name] = m[1]
+    return out
+
+
+def _restore_regions(folder: Path, kept: dict[str, str]) -> list[str]:
+    done = []
+    for name, code in kept.items():
+        path = folder / name
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        m = _KEEP.search(text)
+        if m:
+            path.write_text(text[:m.start(1)] + code + text[m.end(1):], encoding="utf-8")
+            done.append(name)
+        else:  # never lose somebody's code: leave it next to the new files
+            (folder / f"{name}.kept.txt").write_text(code, encoding="utf-8")
+            done.append(f"{name}.kept.txt")
+    return done
+
+
 def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, name: str | None = None,
                         scale: float = 1, bake_text: bool = False, language: str | None = None,
                         godot_res_path: str | None = None, unreal_content_path: str = "/Game/UI/Generated",
@@ -2335,6 +2539,10 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
     folder = _out_dir(out_dir, f"screens/{base}")
     nodes, warnings = _pieces(c, scale, bake_text, language, allow_color_rect=(engine == "godot"))
     colors = st.renderer(c).colors
+    kept = _kept_regions(folder)
+    for node in nodes:
+        if node["kind"] == "scroll" and node["el"].get("bind"):
+            node["el"] = {**node["el"], "items": live_items(node["el"], c.get("data"))}
     fonts_copied = []
     font_target_dir = shared_fonts_dir if shared_fonts_dir is not None else folder
     if shared_fonts_dir is not None:
@@ -2405,6 +2613,12 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
     elif engine == "unity-ugui":
         out = _write_unity_ugui(c, nodes, folder, base, colors)
         files.append(out.name)
+        live = _write_ugui_bindings(c, nodes, folder, base)
+        if live:
+            files += [live.name, "UiForgeExpr.cs"]
+            out.write_text(out.read_text(encoding="utf-8").replace(
+                "        scaler.matchWidthOrHeight = 1f;\n",
+                f"        scaler.matchWidthOrHeight = 1f;\n        root.AddComponent<{live.stem}>();\n", 1), encoding="utf-8")
         nxt = (f"Put {out.name} in Assets/Editor/ and run Tools -> UIForge -> Build {_pascal_id(base)}UGuiBuilder "
                "to create a ready uGUI Canvas with RectTransform anchors and native UI widgets.")
     elif engine == "unreal":
@@ -2431,6 +2645,15 @@ def _export_screen_impl(canvas: str, engine: str, out_dir: str | None = None, na
     notes = shaping.engine_notes(engine, [n["info"]["text"] for n in nodes if n["kind"] == "text"]) + notes
     if notes:
         result["notes"] = notes[:10]
+    restored = _restore_regions(folder, kept)
+    if restored:
+        result["kept_code"] = restored
+    left = bindgen.unsupported(c, nodes, engine)
+    if left:
+        result["unsupported_bindings"] = left
+    idle = bindgen.unsupported_rules(c, engine)
+    if idle:
+        result["unsupported_interactions"] = idle
     if warnings:
         result["warnings"] = sorted(set(warnings))[:10]
     return result

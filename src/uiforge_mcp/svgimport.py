@@ -207,8 +207,9 @@ def _gradient(node: ET.Element, opacity: float, current: str, grads: dict, notes
 
 
 def convert(svg_text: str, x: float, y: float, width: float | None, height: float | None,
-            current_color: str = "#ffffff", detail: float = 1.0) -> tuple[list[dict], list[str], tuple[float, float]]:
-    """Return (path element props, notes, (placed width, placed height))."""
+            current_color: str = "#ffffff", detail: float = 1.0,
+            texts: list[dict] | None = None) -> tuple[list[dict], list[str], tuple[float, float]]:
+    """Return (path element props, notes, (placed width, placed height)). Text element props go to ``texts``."""
     if re.search(r"<!(DOCTYPE|ENTITY)", svg_text, re.I):
         raise ValueError("SVG with DOCTYPE/ENTITY declarations is not accepted; remove them")
     try:
@@ -229,6 +230,9 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
     grads = _gradients(root)
 
     items: list[tuple[str, dict, dict, Matrix]] = []
+    words: list[tuple[str, dict, dict, Matrix]] = []
+    by_id = {n.get("id"): n for n in root.iter() if n.get("id")}
+    depth = [0]
 
     def walk(node: ET.Element, inherited: dict, m: Matrix, opacity: float) -> None:
         tag = _local(node.tag)
@@ -258,6 +262,22 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
             for child in node:
                 walk(child, style, mm, op)
             return
+        if tag == "use":
+            ref = by_id.get((a.get("href") or node.get("{http://www.w3.org/1999/xlink}href") or "").lstrip("#"))
+            if ref is not None and depth[0] < 8:
+                depth[0] += 1
+                inner = mul(mm, (1, 0, 0, 1, _length(a.get("x")), _length(a.get("y"))))
+                for child in (list(ref) if _local(ref.tag) == "symbol" else [ref]):
+                    walk(child, style, inner, op)
+                depth[0] -= 1
+            return
+        if tag == "text":
+            content = " ".join("".join(node.itertext()).split())
+            if content and texts is not None:
+                words.append((content, a, dict(style, opacity=str(op)), mm))
+            elif content:
+                notes.add("<text> is not supported here and was skipped")
+            return
         if tag in SHAPES:
             if style.get("visibility") in ("hidden", "collapse"):
                 return
@@ -267,7 +287,7 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
             notes.add(f"<{tag}> is not supported and was skipped")
 
     walk(root, {}, IDENT, 1.0)
-    if not items:
+    if not items and not words:
         raise ValueError("the SVG has no drawable shapes (path, rect, circle, ellipse, line, polyline, polygon)")
 
     if vw <= 0:
@@ -289,6 +309,20 @@ def convert(svg_text: str, x: float, y: float, width: float | None, height: floa
     else:
         s, ox, oy = 1.0, x, y
     place: Matrix = (s, 0, 0, s, ox - vx * s, oy - vy * s)
+
+    for content, a, style, m in words:
+        full = mul(place, m)
+        tx, ty = _length(a.get("x")), _length(a.get("y"))
+        scale = math.sqrt(abs(full[0] * full[3] - full[1] * full[2]))
+        colour = style.get("fill", "#000000")
+        colour = current_color if str(colour).strip().lower() == "currentcolor" else colour
+        anchor = {"middle": "baseline-center", "end": "baseline-right"}.get(a.get("text-anchor", "").strip(), "baseline-left")
+        opacity = max(0.0, min(1.0, float(style.get("opacity", 1))))
+        texts.append({"text": content, "x": round(full[0] * tx + full[2] * ty + full[4], 3),
+                      "y": round(full[1] * tx + full[3] * ty + full[5], 3), "anchor": anchor,
+                      "size": round(_length(a.get("font-size"), 16.0) * scale, 3), "weight": a.get("font-weight") or 400,
+                      "rotation": round(math.degrees(math.atan2(full[1], full[0])), 3) or None,
+                      "style": {"fill": colour, **({"opacity": opacity} if opacity < 1 else {})}})
 
     out = []
     for tag, a, style, m in items:

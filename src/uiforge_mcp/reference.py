@@ -2,13 +2,14 @@
 
 TOPICS = {
     "index": """\
-Topics: animation, design, export, fills, geometry, layers, reuse, review, shader, style, text. Call guide(topic) for one, guide("all") for everything. Tool docstrings hold the per-tool details.
+Topics: animation, design, export, fills, geometry, layers, program, reuse, review, shader, style, text. Call guide(topic) for one, guide("all") for everything. Tool docstrings hold the per-tool details.
 """,
     "fills": """\
 Fill: a color, or a gradient/pattern object:
   {"type":"linear","angle":90,"stops":[[0,"#3b82f6"],[1,"#1d4ed8"]]}   (angle 0 = left->right, 90 = top->bottom)
   {"type":"radial","cx":0.5,"cy":0.5,"r":0.5,"stops":[...]}            (cx/cy/r relative to the element box)
   {"type":"conic","from":135,"to":405,"stops":[...]}                   (sweep around the box centre; angles as in add_arc)
+  {"type":"mesh","points":[[0,0,"#7c3aed"],[1,0.2,"$accent"],[0.5,1,"#0b1020",2]],"smooth":2}   (freeform gradient: x, y, colour, weight)
   {"type":"stripes"|"dots"|"grid","color":"#fff@0.08","color2":"transparent","size":8,"angle":45}
   {"type":"carbon","color":"#2a2d33","color2":"#0d0e10","size":4}      (carbon-fibre weave)
   {"type":"brushed","color":"#9aa3ad","color2":"#5c646e","angle":0,"amount":0.5}   (brushed metal)
@@ -34,6 +35,27 @@ Images: add_image takes crop, cutout (removes a flat background), zoom / focus (
   GIF / APNG / WebP or sheet {"cols", "rows", "count"} with frame (keyframe "frame" to play it). Images move
   with sub-pixel precision, so slow pans and slides stay smooth.
 """,
+    "program": """\
+The drawing language of batch - nothing here is a fixed preset, build what the design needs:
+  {"op":"let","g":16,"w":"(canvas.width - g*4) / 3"}            variables; a later op uses them by name
+  {"op":"repeat","count":3,"as":"i","do":[{"op":"add_rect","id":"card_{i}","x":"g + i*(w+g)","y":80,"width":"w","height":120}]}
+  {"op":"repeat","over":[{"name":"Ada","hp":70}],"as":"row","do":[{"op":"add_text","text":"{row.name}","x":20,"y":"i*30"}]}
+    over also takes the name of a list in let or in set_binding data; i and n (the count, unless you defined n yourself) are there too.
+  "when":"i % 2 == 0" on any op. Limit: 5000 operations.
+Numbers accept expressions: "panel.right + 12", "prev.bottom + 8", "canvas.cx - 60", "50% - g", "$space-md * 2".
+  <name>.left right top bottom cx cy width height - of an element id, a composite / group id, a frame (frame.inner.left)
+  or prev (what the last op drew). Use ids with _ instead of -. % refers to "in", else the canvas.
+  Any other value takes "=": "blur":"=g/2", "fill":"=where(i == sel, '$primary', '$surface')".
+  "{expr}" fills ids and texts from variables; {hp}-style live data placeholders stay as they are.
+  Functions: min max abs round floor ceil sqrt clamp lerp where int str pct format_num concat upper lower.
+Several canvases: any op may carry "canvas"; create_canvas, set_theme, define, scatter, path_ops, update_canvas work too.
+Your own parts: define("component", "quest_card", {"params":{"title":"Quest","tone":"$primary"}, "build":[ops]}) then
+  {"op":"quest_card","id":"q1","x":20,"y":20,"width":320,"height":96,"title":"Lost sword"}. The build is laid out inside that
+  box, so it re-flows at any size; its ids are private (q1_title outside). define kinds: component, frame, style, icon.
+Open a built-in part: batch(ops, explain=true) returns the plain operations behind it - change them and define() the result.
+add_element {"type": ..} stores any raw element. get_library lists your parts; copy_library brings them from another project.
+Mistakes: unknown names come back under "warnings" / "ignored_arguments" with the likely spelling; keep own data in "meta".
+""",
     "shader": """\
 Shader fill (a fill object):
   {"type":"shader","code":"...","params":{...}} - your own per-pixel formula when no preset fits (plasma,
@@ -49,6 +71,10 @@ Shader fill (a fill object):
     Animate any param with set_keyframes, property "style.fill.params.<name>" (e.g. a time param t).
     Example (energy core): {"type":"shader","params":{"c":"#38bdf8","t":0},"code":
       "d = length(u-0.5, v-0.5)*2; n = fbm(x/30+t, y/30, 4); k = clamp(1-d+n*0.4); r = c_r*k+k*k*0.6; g = c_g*k+k*k*0.6; b = c_b*k; a = smoothstep(1, 0.7, d)"}
+  Loops on one line: "for i in range(5): a = a + noise(x/9 + i, y/9)". A picture as input: {"type":"shader","image":"C:/tex.png",
+    "code":"r = tex_r(u, v + 0.02*sin(x/20)); g = tex_g(u, v); b = tex_b(u, v)"}.
+  style {"fill":"none","backdrop_shader":{"code":...}} reads what is drawn beneath the element through tex_*(u, v):
+    water, heat haze, magnifier, CRT, pixelation.
 """,
     "style": """\
 Style object (every key optional; `style` may also be a theme style name, or {"use":"name", ...overrides}):
@@ -76,6 +102,7 @@ Style object (every key optional; `style` may also be a theme style name, or {"u
   backdrop_blur blurs what is beneath (frosted glass); glass {refraction, depth, dispersion, frost, light,
     intensity} bends, splits and rim-lights what is beneath (glass buttons, liquid-glass panels).
   noise: 0..1, or {mode: mono | duo | multi, amount, size, colors: [c1, c2], density} (film grain, speckle).
+    A plain number gets finer on dark surfaces by itself; the object form applies its amount exactly.
   texture: number or {amount, size, seed} roughens the edges (worn, stamped, torn, hand-cut looks).
   A fill list entry may carry its own blend: [gradient, {"type": "radial", ..., "blend": "overlay"}].
   shadow / glow / inner_shadow / inner_glow also accept a list for stacked effects.
@@ -146,6 +173,9 @@ CJK are shaped with HarfBuzz and fall back to bundled Noto / system fonts. Alway
 {placeholders} in text are filled from canvas vars, template rows and string tables (set_strings; render
 any export with language=...; "pseudo", "pseudo-long", "pseudo-rtl" stress-test layouts).
 measure_text gives the real size before you place text; exports refuse text no font can draw.
+Mixed styles: add_rich_text(spans=[{"text":"Damage "},{"text":"+42","weight":700,"color":"$success"},{"icon":"sword"}]) sets
+  words and icons on one baseline and wraps at max_width. Equal texts: "fit_group":"rows" gives them one common size.
+Data: add_chart (line, area, bar, donut, spark) and add_table compute axes, labels and alignment from real numbers.
 """,
     "reuse": """\
 Reuse and import: add_instance places another canvas as a live component (edit once, every copy follows);
@@ -161,6 +191,10 @@ design lint (near-aligned edges, too many radii/strokes/sizes, hard-coded colour
 canvas_version(action="visual_diff") renders a Before | After | Diff Heatmap with pixel-delta metrics.
 inspect_pixels reads exact colours. view_image shows a reference image from disk with its dominant palette.
 fit_canvas trims or grows the canvas to the painted area.
+review_canvas ignore=["alignment", "contrast:watermark"] silences deliberate choices; its "composition" part states facts
+  (empty share, strongest parts, type sizes, gaps), not a grade.
+compare_to(canvas, image) measures a canvas against a reference picture. verify_export(canvas, "web" | "wpf") really runs
+  the export and compares it. get_notes returns what the user pinned in the Studio; resolve_note when done.
 """,
     "animation": """\
 Animation: create_animation, then set_keyframes per (target, property). Any numeric or color property can be
@@ -186,6 +220,11 @@ Interactions & Data Binding:
   exported to Web, React props & engines.
   live_preview("start") launches a local browser studio (127.0.0.1 SSE) that auto-reloads on every edit.
 export_animation "mp4" / "webm" writes video (needs ffmpeg); repeat plays a loop several times.
+Springs with your own feel: ease {"spring":{"stiffness":180,"damping":12,"mass":1}} (lower damping swings longer).
+Shape morphing: keyframe "d" of a path between two SVG paths (menu -> cross, play -> pause).
+Logic: set_interaction data {"hp":"=max(hp - 10, 0)"} calculates, when="gold >= 50" is a condition, triggers "timer:2" and
+  "change:hp" react to time and data. All of it runs in web, React, Godot and Unity UI Toolkit; other engines keep a part of it.
+  Exports name what stays static under "unsupported_bindings" and "unsupported_interactions".
 """,
     "export": """\
 Which export to use:
@@ -254,6 +293,12 @@ CHEATSHEET = """\
 4. Verify in ONE call with `qa_screen(canvas, test_data={...})` (WCAG + pseudo-long + colorblind + test_data composite sheet!) or `preview` + `review_canvas`.
 5. Export with `export_project` (multi-screen Godot/Unity/Web/React + router), `export_web(single_file=True)`, `export_react(scaffold=True)`, `export_screen`, `export_pbr_maps`, `export_animation`.
 
+## 1b. Drawing language (details: `guide("program")`)
+- `let`, `repeat` (`count` / `over`), `when`, expressions in numbers (`"panel.right + g"`, `"prev.bottom + 8"`, `"50% - g"`), `"canvas"` per op.
+- Own building blocks: `define("component"|"frame"|"style"|"icon", name, spec)`, then use the name like a built-in one; `batch(..., explain=True)` opens built-in parts.
+- Buttons follow theme style `button`, slots / cards / secondary buttons follow `panel` (or your `slot`, `card`, `tab`): change those styles to restyle every part.
+- `add_rich_text`, `add_chart`, `add_table`, `transform_elements`, `import_html`.
+
 ## 2. Primitives & High-Level Game UI Composites (standalone OR `{"op": "..."}` in `batch`)
 - `add_rect`: `x, y, width, height, radius=0, corner="round"|"cut", smoothing=0..1, fill, stroke, style, clip, id, group, layer`
 - `add_ellipse`: `cx, cy, rx, ry=rx, fill, stroke, style, id, group, layer`
@@ -300,6 +345,8 @@ CHEATSHEET = """\
 - Read `uiforge://materials` before picking PBR backgrounds (`text_safe: true` vs glossy `obsidian`/`chrome`).
 
 ## 6. QA & Exports
+- Phone version: `resize_canvas(canvas, 390, reflow=True)` on a duplicate; `export_web(layout="responsive")` ships both layouts.
+- Hand-written code between `uiforge:keep` and `uiforge:end` survives the next `export_screen`.
 - `qa_screen(canvas, test_data={...}, simulate="deuteranopia", check_pseudo_long=True)` -> 1-call full visual + WCAG + pseudo-long QA sheet!
 - `export_project(canvases, engine="godot"|"unity"|"unity-ugui"|"unreal"|"roblox"|"web"|"react"|"wpf"|"avalonia"|"winui"|"qt-qml"|"imgui", out_dir, single_file=False, scaffold=False)` -> multi-screen project with deduplicated shared `fonts/`, `tokens/` & router (`UIManager.gd` with auto-attached `*_controller.gd` scripts / `UiScreenRouter.cs` / runnable Tailwind v4 Vite `App.tsx`)!
 - `export_web(canvases, out_dir, layout="fit"|"responsive", single_file=False, shared_state=True, image_format="auto")` -> pure CSS gradients, live clipped bars & conic arcs, shared `sessionStorage` state, or compact single-file HTML (auto WebP compression for heavy PBR frames)!

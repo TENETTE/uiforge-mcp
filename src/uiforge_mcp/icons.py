@@ -7,6 +7,7 @@ canvas, so they inherit PBR materials, gradients, strokes, glows, animations and
 
 from __future__ import annotations
 
+import contextvars
 import re
 from typing import Any
 
@@ -170,12 +171,16 @@ ICON_NAMES: tuple[str, ...] = tuple(sorted(_RAW_ICONS))
 _TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
+# Icons the current project defined; set per call because one server can serve several projects.
+CUSTOM: contextvars.ContextVar[dict] = contextvars.ContextVar("uiforge_custom_icons", default={})
+
+
 def list_icons(query: str | None = None) -> list[dict[str, Any]]:
     """List available built-in icons, optionally filtered by name or tag keyword."""
     q = (query or "").strip().lower()
     out: list[dict[str, Any]] = []
-    for name in ICON_NAMES:
-        _, mode, tags = _RAW_ICONS[name]
+    own = {k: (v["d"], v["mode"], v["tags"]) for k, v in CUSTOM.get().items()}
+    for name, (_, mode, tags) in sorted({**_RAW_ICONS, **own}.items()):
         if q and (q not in name and q not in tags):
             continue
         out.append({"name": name, "mode": mode, "tags": tags.split(",")})
@@ -188,10 +193,13 @@ def resolve_icon(name: str) -> tuple[str, str, str]:
     if key in _RAW_ICONS:
         d, mode, _ = _RAW_ICONS[key]
         return key, d, mode
+    own = CUSTOM.get()
+    if key in own:
+        return key, own[key]["d"], own[key]["mode"]
     # Prefix / tag match fallback if unique or close suggestion
     matches = [n for n in ICON_NAMES if key in n or key in _RAW_ICONS[n][2].split(",")]
     hint = f" Did you mean: {', '.join(matches[:8])}?" if matches else f" Available: {', '.join(ICON_NAMES[:15])}... ({len(ICON_NAMES)} total)"
-    raise ValueError(f"Unknown icon '{name}'.{hint}")
+    raise ValueError(f"Unknown icon '{name}'.{hint} Add your own with define(kind='icon', ...).")
 
 
 def transform_svg_path_24(d: str, x: float, y: float, size: float) -> str:

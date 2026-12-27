@@ -134,6 +134,12 @@ def distance_field(alpha: Image.Image | np.ndarray, k: float = 1.0, max_radius_p
     inside = arr >= 128
     if not inside.any():
         return np.zeros((h, w), dtype=np.float32)
+    if cv2 is not None and h * w <= 2_000_000:
+        # measured on a 4x enlarged edge: whole-pixel distances turn slanted and curved bevels into stairs
+        big = cv2.resize(np.pad(arr, 1), None, fx=4, fy=4, interpolation=cv2.INTER_LINEAR)
+        dist = cv2.distanceTransform((big >= 128).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        dist_px = cv2.resize(dist, (w + 2, h + 2), interpolation=cv2.INTER_AREA)[1:-1, 1:-1] / np.float32(4.0) + np.float32(0.875)
+        return np.where(inside, dist_px / np.float32(max(1e-6, k)), np.float32(0.0)).astype(np.float32)
     if cv2 is not None:
         padded = np.pad(inside.astype(np.uint8), 1, constant_values=0)
         dist_px = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1]
@@ -519,7 +525,8 @@ def blur_image(img: Image.Image, radius_px: float, t: np.ndarray | None = None) 
 
 
 def apply_noise(img: Image.Image, spec, seed: int, k: float, colors: dict) -> Image.Image:
-    """Grain on a painted fill. A number = mono grain (as before); an object = Figma-style noise:
+    """Grain on a painted fill. A number = film grain that gets finer on dark surfaces, where equal steps look
+    several times coarser and image compression turns them into blotches; an object = Figma-style noise, exact amount:
     {amount, mode: mono | duo | multi, size (grain size in units), colors: [c1, c2] (duo), density (duo)}."""
     arr = np.asarray(img, dtype=np.float32).copy()
     h, w = arr.shape[:2]
@@ -527,7 +534,8 @@ def apply_noise(img: Image.Image, spec, seed: int, k: float, colors: dict) -> Im
     if not isinstance(spec, dict):
         amt = max(0.0, float(spec))
         if amt > 0:
-            arr[..., :3] = np.clip(arr[..., :3] + rng.normal(0, amt * 128, (h, w, 1)).astype(np.float32), 0, 255)
+            light = np.clip(arr[..., :3].mean(-1, keepdims=True) / np.float32(128.0), np.float32(0.12), np.float32(1.0))
+            arr[..., :3] = np.clip(arr[..., :3] + rng.normal(0, amt * 128, (h, w, 1)).astype(np.float32) * light, 0, 255)
         return Image.fromarray(np.clip(arr + np.float32(0.5), 0, 255).astype(np.uint8), "RGBA")
     amount = max(0.0, min(1.0, float(spec.get("amount", 0.3))))
     mode = str(spec.get("mode", "mono")).lower()

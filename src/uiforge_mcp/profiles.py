@@ -101,8 +101,11 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
         "styles": {
             "panel": {"fill": "$surface", "stroke": {"color": "#090a14", "width": 4, "align": "outside"},
                       "shadow": {"color": "#090a14@0.65", "blur": 0, "dy": 7}},
-            "button": {"material": {"name": "candy_gloss", "color": "$primary"},
-                       "stroke": {"color": "#090a14", "width": 4, "align": "outside"}},
+            "button": {"fill": ["$primary", {"type": "linear", "angle": 90,
+                                             "stops": [[0, "#ffffff@0.55"], [0.46, "#ffffff@0.18"], [0.47, "#ffffff@0"],
+                                                       [0.8, "#000000@0"], [1, "#000000@0.22"]]}],
+                       "stroke": {"color": "#090a14", "width": 4, "align": "outside"},
+                       "shadow": {"color": "#090a14@0.65", "blur": 0, "dy": 6}},
             "title": {"font": "Bangers", "weight": 400, "size": 36, "fill": "$text", "letter_spacing": 2},
             "body": {"font": "Fredoka", "weight": 600, "size": 16, "fill": "$muted"},
         },
@@ -121,8 +124,11 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
         "styles": {
             "panel": {"fill": "$surface@0.95", "stroke": {"color": "$primary@0.55", "width": 2, "align": "inside"},
                       "shadow": {"color": "#000000@0.5", "blur": 20, "dy": 8}},
-            "button": {"fill": {"type": "linear", "angle": 90, "stops": ["$primary", "#4338ca"]},
-                       "stroke": {"color": "#ffffff@0.25", "width": 1.5, "align": "inside"}},
+            "button": {"fill": ["$primary", {"type": "linear", "angle": 90,
+                                             "stops": [[0, "#ffffff@0.16"], [0.5, "#000000@0"], [1, "#000000@0.38"]]}],
+                       "stroke": {"color": {"type": "linear", "angle": 90, "stops": ["#ffffff@0.55", "#ffffff@0.08"]},
+                                  "width": 2, "align": "inside"},
+                       "shadow": {"color": "#000000@0.55", "blur": 10, "dy": 5}},
             "title": {"font": "Rajdhani", "weight": 700, "size": 28, "fill": "$text", "letter_spacing": 1.5},
             "body": {"font": "Inter", "weight": 500, "size": 15, "fill": "$muted"},
         },
@@ -198,9 +204,17 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
         },
         "numbers": {"radius-sm": 4, "radius-md": 10, "radius-lg": 14, "stroke-md": 2.0, "space-md": 14},
         "styles": {
-            "panel": {"material": "obsidian", "stroke": {"color": "$primary@0.7", "width": 2, "align": "inside"},
-                      "shadow": {"color": "#000000@0.75", "blur": 28, "dy": 12}},
-            "button": {"material": "hammered_gold", "shadow": {"color": "#000000@0.7", "blur": 12, "dy": 4}},
+            "panel": {"fill": ["$surface", {"type": "linear", "angle": 90, "stops": ["#ffffff@0.05", "#000000@0.45"]}],
+                      "stroke": {"color": "$primary@0.75", "width": 2, "align": "inside"},
+                      "inner_shadow": {"color": "#000000@0.75", "blur": 18, "dy": 4},
+                      "shadow": {"color": "#000000@0.75", "blur": 28, "dy": 12}, "noise": 0.05},
+            "button": {"fill": ["#2a1a10", {"type": "linear", "angle": 90, "stops": ["$primary@0.42", "$primary@0.10"]}],
+                       "stroke": [{"color": {"type": "linear", "angle": 90,
+                                             "stops": ["#fff3c4", "$primary", "#5c4210", "$primary"]},
+                                   "width": 3, "align": "inside"},
+                                  {"color": "#0b0703", "width": 1.5, "align": "outside"}],
+                       "inner_shadow": {"color": "#000000@0.7", "blur": 10, "dy": 3},
+                       "shadow": {"color": "#000000@0.7", "blur": 12, "dy": 4}, "noise": 0.06},
             "title": {"font": "Cinzel", "weight": 700, "size": 26, "fill": "$text", "letter_spacing": 2.0},
             "body": {"font": "Inter", "weight": 400, "size": 14, "fill": "$muted"},
         },
@@ -220,7 +234,12 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
             "panel": {"fill": {"type": "linear", "angle": 90, "stops": ["#171a20d9", "#0b0d10d9"]},
                       "stroke": {"color": "#ffffff@0.18", "width": 1.2, "align": "inside"},
                       "shadow": {"color": "#000000@0.55", "blur": 26, "dy": 12}},
-            "button": {"material": "steel", "shadow": {"color": "#000000@0.55", "blur": 10, "dy": 4}},
+            "button": {"fill": ["#20252d", {"type": "brushed", "color": "#3b424d", "color2": "#20252d", "amount": 0.45},
+                                {"type": "linear", "angle": 90, "stops": ["#ffffff@0.10", "#000000@0.42"]}],
+                       "stroke": [{"color": {"type": "linear", "angle": 90, "stops": ["#ffffff@0.5", "#ffffff@0.06"]},
+                                   "width": 1.2, "align": "inside"},
+                                  {"color": "$primary", "width": 3, "align": "inside", "sides": ["bottom"]}],
+                       "shadow": {"color": "#000000@0.55", "blur": 10, "dy": 4}},
             "title": {"font": "Barlow Condensed", "weight": 700, "size": 28, "fill": "$text", "letter_spacing": 2.2},
             "body": {"font": "JetBrains Mono", "weight": 500, "size": 14, "fill": "$muted"},
         },
@@ -237,8 +256,15 @@ STYLE_PRESETS: dict[str, dict[str, Any]] = {
         },
         "numbers": {"radius-sm": 6, "radius-md": 12, "radius-lg": 18, "stroke-md": 1.5, "space-md": 16},
         "styles": {
-            "panel": {"material": "marble", "shadow": {"color": "#000000@0.65", "blur": 30, "dy": 14}},
-            "button": {"material": "gold", "shadow": {"color": "#000000@0.6", "blur": 14, "dy": 5}},
+            "panel": {"fill": ["$surface", {"type": "linear", "angle": 65,
+                                            "stops": [[0, "#ffffff@0.13"], [0.45, "#ffffff@0.02"], [1, "#000000@0.35"]]}],
+                      "inner_shadow": {"color": "#000000@0.55", "blur": 12, "dy": 3},
+                      "stroke": {"color": {"type": "linear", "angle": 70, "stops": ["#aeb6c2", "#3a414c", "#878f9b", "#2a3039"]},
+                                 "width": 2, "align": "inside"},
+                      "shadow": {"color": "#000000@0.65", "blur": 30, "dy": 14}},
+            "button": {"material": {"name": "gold", "color": "$primary"},
+                       "pbr": {"roughness": 0.4, "bump_strength": 0.05, "wear": 0.0, "studio": "warm"},
+                       "shadow": {"color": "#000000@0.6", "blur": 14, "dy": 5}},
             "title": {"font": "Inter", "weight": 700, "size": 26, "fill": "$text"},
             "body": {"font": "Inter", "weight": 400, "size": 14, "fill": "$muted"},
         },
@@ -271,7 +297,7 @@ def normalize_quality(value: str | None) -> str | None:
     return v
 
 
-def normalize_style_preset(value: str | None) -> str | None:
+def normalize_style_preset(value: str | None, own: dict | None = None) -> str | None:
     if value is None or str(value).strip() == "":
         return None
     v = _norm_key(value).replace("-", "_").replace(" ", "_")
@@ -286,9 +312,12 @@ def normalize_style_preset(value: str | None) -> str | None:
         "gercekci": "realistic", "gerçekçi": "realistic", "sim": "realistic", "racing": "realistic",
         "fotogercekci": "photorealistic", "fotogerçekçi": "photorealistic", "photo": "photorealistic", "pbr": "photorealistic",
     }
+    if own and v in own:
+        return v
     v = aliases.get(v, v)
     if v not in STYLE_PRESETS:
-        raise ValueError(f"style_preset must be one of {', '.join(STYLE_PRESETS)} (got {value!r})")
+        raise ValueError(f"style_preset must be one of {', '.join([*STYLE_PRESETS, *(own or {})])} (got {value!r}). "
+                         "Make your own with define(kind='style', ...).")
     return v
 
 
@@ -300,16 +329,19 @@ def resolve_profile(theme: dict | None, canvas: dict | None = None) -> dict[str,
     c_prof = raw_c if isinstance(raw_c, dict) else {}
     style_name = c_prof.get("style_preset") or t_prof.get("style_preset")
     q_name = c_prof.get("quality") or t_prof.get("quality")
-    if not q_name and style_name and style_name in STYLE_PRESETS:
-        q_name = STYLE_PRESETS[style_name]["default_quality"]
+    preset = STYLE_PRESETS.get(style_name) or c_prof.get("definition") or t_prof.get("definition")
+    if not q_name and style_name and preset:
+        q_name = preset["default_quality"]
     q_name = q_name if q_name in QUALITY_LEVELS else "advanced"
     q_cfg = dict(QUALITY_LEVELS[q_name])
     q_cfg["quality"] = q_name
     q_cfg["style_preset"] = style_name
-    if style_name and style_name in STYLE_PRESETS:
-        sp = STYLE_PRESETS[style_name]
-        q_cfg["studio"] = sp["studio"]
-        q_cfg["frame_preset"] = sp["frame_preset"]
+    q_cfg["style_base"] = style_name
+    if style_name and preset:
+        q_cfg["studio"] = preset["studio"]
+        q_cfg["frame_preset"] = preset["frame_preset"]
+        q_cfg["style_base"] = preset.get("base", style_name)
+        q_cfg["corner"] = preset.get("corner")
     return q_cfg
 
 

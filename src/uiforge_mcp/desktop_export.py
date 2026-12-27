@@ -13,8 +13,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import bindgen
 from .colors import parse_color
-from .widgets import widget_colors_summary
+from .widgets import live_items, widget_colors_summary
 
 DESKTOP_ENGINES = ("wpf", "avalonia", "winui", "qt-qml", "imgui")
 
@@ -267,17 +268,154 @@ def _resolve_desktop_click_targets(c: dict, nodes: list[dict], cmds: list[tuple[
     return out
 
 
+def _label_ink(el: dict, colors: dict) -> str:
+    return _hex_argb(_first_rgba(el.get("label_color") or el.get("text_color") or "#cbd5e1", colors))
+
+
+def _xaml_font(family: Any, file: str | None, dialect: str) -> str:
+    """Family reference that finds the exported font file next to the XAML, then the installed font."""
+    name = html.escape(str(family or "Inter"), quote=True)
+    if not file:
+        return name
+    path = html.escape(str(file), quote=True)
+    return f"ms-appx:///{path}#{name}" if dialect == "winui" else f"./#{name}, {name}" if dialect == "wpf" else name
+
+
+def _wpf_switch(el: dict, colors: dict) -> list[str]:
+    """Control template that draws the designed switch instead of the system check box."""
+    h, w = max(12.0, float(el.get("height", 28))), max(24.0, float(el.get("width", 52)))
+    on = _hex_argb(_first_rgba(el.get("on_color") or "#22c55e", colors))
+    off = _hex_argb(_first_rgba(el.get("off_color") or "#334155", colors))
+    thumb = _hex_argb(_first_rgba(el.get("thumb_color") or "#ffffff", colors))
+    return [
+        '                <CheckBox.Template><ControlTemplate TargetType="CheckBox">',
+        '                    <StackPanel Orientation="Horizontal" Background="Transparent">',
+        f'                        <Grid Width="{w:g}" Height="{h:g}">',
+        f'                            <Border x:Name="track" CornerRadius="{h / 2:g}" Background="{off}" />',
+        f'                            <Ellipse x:Name="thumb" Fill="{thumb}" Width="{h - 6:g}" Height="{h - 6:g}" Margin="3" HorizontalAlignment="Left" />',
+        '                        </Grid>',
+        '                        <ContentPresenter VerticalAlignment="Center" Margin="10,0,0,0" />',
+        '                    </StackPanel>',
+        '                    <ControlTemplate.Triggers>',
+        '                        <Trigger Property="IsChecked" Value="True">',
+        f'                            <Setter TargetName="track" Property="Background" Value="{on}" />',
+        '                            <Setter TargetName="thumb" Property="HorizontalAlignment" Value="Right" />',
+        '                        </Trigger>',
+        '                        <Trigger Property="IsKeyboardFocused" Value="True">',
+        f'                            <Setter TargetName="track" Property="BorderBrush" Value="{thumb}" />',
+        '                            <Setter TargetName="track" Property="BorderThickness" Value="2" />',
+        '                        </Trigger>',
+        '                    </ControlTemplate.Triggers>',
+        '                </ControlTemplate></CheckBox.Template>',
+    ]
+
+
+def _wpf_slider(el: dict, colors: dict) -> list[str]:
+    track = _hex_argb(_first_rgba(el.get("track_color") or "#1e293b", colors))
+    fill = _hex_argb(_first_rgba(el.get("fill_color") or "#38bdf8", colors))
+    thumb = _hex_argb(_first_rgba(el.get("thumb_color") or "#f8fafc", colors))
+    bar = max(4.0, float(el.get("track_height", 8)))
+    size = max(14.0, bar * 2.3)
+
+    def part(name: str, command: str, color: str) -> list[str]:
+        return [f'                            <Track.{name}><RepeatButton Command="Slider.{command}" Focusable="False"><RepeatButton.Template>',
+                f'                                <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"><Border Height="{bar:g}" CornerRadius="{bar / 2:g}" Background="{color}" /></Border></ControlTemplate>',
+                f'                            </RepeatButton.Template></RepeatButton></Track.{name}>']
+
+    return [
+        '                <Slider.Template><ControlTemplate TargetType="Slider">',
+        '                    <Grid Background="Transparent">',
+        '                        <Track x:Name="PART_Track">',
+        *part("DecreaseRepeatButton", "DecreaseLarge", fill), *part("IncreaseRepeatButton", "IncreaseLarge", track),
+        '                            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">',
+        f'                                <Ellipse Width="{size:g}" Height="{size:g}" Fill="{thumb}" Stroke="{fill}" StrokeThickness="2" />',
+        '                            </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>',
+        '                        </Track>',
+        '                    </Grid>',
+        '                </ControlTemplate></Slider.Template>',
+    ]
+
+
+def _wpf_combo(el: dict, wc: dict) -> list[str]:
+    bg, edge, ink = _hex_argb(wc["bg"]), _hex_argb(wc["border"]), _hex_argb(wc["text"])
+    menu = "#FF" + bg[3:]
+    rad = el.get("radius", 8)
+    rad = float(rad[0] if isinstance(rad, list) else rad)
+    pad = float(el.get("padding", 12))
+    return [
+        '                <ComboBox.Template><ControlTemplate TargetType="ComboBox">',
+        '                    <Grid>',
+        f'                        <Border x:Name="box" Background="{bg}" BorderBrush="{edge}" BorderThickness="{wc["border_width"]:g}" CornerRadius="{rad:g}" />',
+        '                        <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">',
+        '                            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent" /></ControlTemplate></ToggleButton.Template>',
+        '                        </ToggleButton>',
+        f'                        <ContentPresenter Content="{{TemplateBinding SelectionBoxItem}}" ContentTemplate="{{TemplateBinding SelectionBoxItemTemplate}}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="{pad:g},0,{pad + 20:g},0" />',
+        f'                        <Path Data="M 0 0 L 5 5 L 10 0" Stroke="{ink}" StrokeThickness="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,{pad:g},0" IsHitTestVisible="False" />',
+        '                        <Popup x:Name="PART_Popup" AllowsTransparency="True" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}">',
+        f'                            <Border Background="{menu}" BorderBrush="{edge}" BorderThickness="1" CornerRadius="{rad:g}" Padding="4" MinWidth="{{TemplateBinding ActualWidth}}">',
+        '                                <ScrollViewer MaxHeight="260"><ItemsPresenter /></ScrollViewer>',
+        '                            </Border>',
+        '                        </Popup>',
+        '                    </Grid>',
+        '                    <ControlTemplate.Triggers>',
+        '                        <Trigger Property="IsKeyboardFocusWithin" Value="True">',
+        f'                            <Setter TargetName="box" Property="BorderBrush" Value="{ink}" />',
+        '                        </Trigger>',
+        '                    </ControlTemplate.Triggers>',
+        '                </ControlTemplate></ComboBox.Template>',
+    ]
+
+
+def _binding_refresh(c: dict, nodes: list[dict], dialect: str, xnames: dict[str, str], colors: dict) -> list[str]:
+    """Statements that put the current data into the named parts of the view."""
+    data, out = c.get("data") or {}, []
+    for r in bindgen.rules(c, nodes):
+        if not bindgen.supported(r, dialect):
+            continue
+        ui, prop = xnames[r["node"]["id"]], r["prop"]
+        value = bindgen.code(r, lambda k: f"ViewModel[{bindgen.quote(k)}]", "E.", data, colors)
+        if prop == "text":
+            out.append(f"{ui}.Text = E.S({value});")
+            continue
+        g = bindgen.geometry(r)
+        if prop in ("width", "height"):
+            scale = g["sx" if prop == "width" else "sy"]
+            out.append(f"{ui}.{prop.title()} = Math.Max(0, E.N({value}) * {scale:.6g});")
+        elif prop in ("x", "y"):
+            side = "Left" if prop == "x" else "Top"
+            out.append(f"Canvas.Set{side}({ui}, E.N({value}) + {g['dx' if prop == 'x' else 'dy']:.6g});")
+        elif prop == "rotation":
+            point = f"{g['px']:.6g}, {g['py']:.6g}"
+            pivot = {"wpf": f"new System.Windows.Point({point})", "winui": f"new Windows.Foundation.Point({point})",
+                     "avalonia": f"new Avalonia.RelativePoint({point}, Avalonia.RelativeUnit.Relative)"}[dialect]
+            out.append(f"{ui}.RenderTransformOrigin = {pivot};")
+            out.append(f"{ui}.RenderTransform = new RotateTransform {{ Angle = E.N({value}) - {g['angle']:.6g} }};")
+        elif prop in ("opacity", "style.opacity"):
+            out.append(f"{ui}.Opacity = Math.Max(0, Math.Min(1, E.N({value})));")
+        elif prop == "visible":
+            out.append(f"{ui}.IsVisible = E.B({value});" if dialect == "avalonia" else
+                       f"{ui}.Visibility = E.B({value}) ? Visibility.Visible : Visibility.Collapsed;")
+        else:
+            brush = {"wpf": f"(Brush)new BrushConverter().ConvertFromString(E.S({value}))",
+                     "avalonia": f"Brush.Parse(E.S({value}))",
+                     "winui": f"new SolidColorBrush((Windows.UI.Color)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Windows.UI.Color), E.S({value})))"}[dialect]
+            out.append(f"{ui}.Foreground = {brush};")
+    return out
+
+
 def _write_dotnet_viewmodel(c: dict, nodes: list[dict], folder: Path, cls: str, ns: str) -> Path:
     typed = _collect_typed_bindings(c, nodes)
     cmds = _click_commands(c)
     lines = [
         f"// {cls}ViewModel.cs - generated by uiforge-mcp from canvas '{c['id']}'",
         "// Compatible with .NET Framework 4.8 and .NET 8 / 9 (zero external NuGet dependencies).",
+        "#nullable disable",
         "using System;",
         "using System.Collections.Generic;",
         "using System.ComponentModel;",
         "using System.Runtime.CompilerServices;",
         "using System.Windows.Input;",
+        "using UIForge.Runtime;",
         "",
         f"namespace {ns}",
         "{",
@@ -323,6 +461,15 @@ def _write_dotnet_viewmodel(c: dict, nodes: list[dict], folder: Path, cls: str, 
             "        }",
             "",
         ]
+    convert = {"bool": "E.B(value)", "int": "(int)E.N(value)", "float": "E.N(value)", "str": "E.S(value)"}
+    lines += ["        /// <summary>Read or write a value by its design-time data key.</summary>",
+              "        public object this[string key]", "        {", "            get", "            {",
+              "                switch (key)", "                {"]
+    lines += [f'                    case "{_c_str(k)}": return {pn};' for k, (pn, _, _) in prop_meta.items()]
+    lines += ["                    default: return null;", "                }", "            }", "            set", "            {",
+              "                switch (key)", "                {"]
+    lines += [f'                    case "{_c_str(k)}": {pn} = {convert[kd]}; break;' for k, (pn, kd, _) in prop_meta.items()]
+    lines += ["                    default: break;", "                }", "            }", "        }", ""]
     for rule, cmd_name in cmds:
         sfx = f'SfxRequested?.Invoke("{_c_str(rule["sfx"])}"); ' if rule.get("sfx") else ""
         act = rule.get("action", "")
@@ -344,7 +491,10 @@ def _write_dotnet_viewmodel(c: dict, nodes: list[dict], folder: Path, cls: str, 
                 if dk not in prop_meta:
                     continue
                 pn, pk, _ = prop_meta[dk]
-                if pk == "bool":
+                if isinstance(dv, dict):
+                    live = bindgen.call_expr(str(dv["expr"]), lambda k: f"this[{bindgen.quote(k)}]", "E.")
+                    assigns.append(f"this[{bindgen.quote(dk)}] = {live};")
+                elif pk == "bool":
                     assigns.append(f"{pn} = {'true' if dv else 'false'};")
                 elif pk == "int":
                     assigns.append(f"{pn} = {int(dv) if isinstance(dv, (int, float)) else 0};")
@@ -361,6 +511,9 @@ def _write_dotnet_viewmodel(c: dict, nodes: list[dict], folder: Path, cls: str, 
             body = f"{sfx}{resets}"
         else:
             body = f"{sfx}"
+        if rule.get("when"):
+            test = bindgen.call_expr(rule["when"], lambda k: f"this[{bindgen.quote(k)}]", "E.")
+            body = f"if (E.B({test})) {{ {body} }}"
         lines.append(f"        public ICommand {cmd_name} => new RelayCommand(() => {{ {body} }});")
     lines += [
         "",
@@ -381,7 +534,7 @@ def _write_dotnet_viewmodel(c: dict, nodes: list[dict], folder: Path, cls: str, 
 
 
 def _xaml_items(el: dict, colors: dict, dialect: str) -> list[str]:
-    items = el.get("items") or []
+    items = live_items(el)
     gap = float(el.get("gap", 8))
     pad = float(el.get("padding", 10))
     row_h = float(el.get("item_height", 38))
@@ -469,10 +622,11 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
         used_xnames.add(out_nm)
         return out_nm
 
+    xnames: dict[str, str] = {}
     for node in nodes:
         x0, y0, x1, y1 = node["box"]
         nw, nh = max(1.0, x1 - x0), max(1.0, y1 - y0)
-        xname = _uniq_xname(node["id"])
+        xname = xnames[node["id"]] = _uniq_xname(node["id"])
         pos = f'Canvas.Left="{x0:.1f}" Canvas.Top="{y0:.1f}" Width="{nw:.1f}" Height="{nh:.1f}"'
 
         if node["kind"] == "image":
@@ -493,7 +647,7 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
             txt_raw = str(t["text"])
             lines.append(
                 f'            <TextBlock x:Name="{xname}" {pos} Text="{_xaml_attr(txt_raw)}" '
-                f'FontFamily="{html.escape(str(t["font"]), quote=True)}" FontSize="{float(t["size"]):g}" '
+                f'FontFamily="{_xaml_font(t["font"], node.get("font_file"), dialect)}" FontSize="{float(t["size"]):g}" '
                 f'FontWeight="{_xaml_weight(t.get("weight"))}" Foreground="{col}" '
                 f'TextAlignment="{_xaml_align(t.get("align", "left"))}" />'
             )
@@ -530,7 +684,7 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
             else:
                 extra_ph = (f' Watermark="{ph}"' if dialect == "avalonia" else
                             f' PlaceholderText="{ph}"' if dialect == "winui" else
-                            f' ToolTip="{ph}"') if ph else ""
+                            "") if ph else ""
                 pw_attr = ' PasswordChar="•"' if (itype == "password" and dialect == "avalonia") else ""
                 if dialect == "winui":
                     bind_attr = f' Text="{{x:Bind ViewModel.{bkey}, Mode=TwoWay}}"'
@@ -539,9 +693,18 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
                 else:
                     bind_attr = f' Text="{{Binding {bkey}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}}"'
                 ro_attr = ' IsReadOnly="True"' if el.get("readonly") else ""
+                if dialect == "wpf" and ph:
+                    lines += [
+                        f'            <TextBlock Canvas.Left="{x0 + pad + 2:.1f}" Canvas.Top="{ey:.1f}" Width="{ew - pad * 2:.1f}" Height="{eh:.1f}" '
+                        f'Text="{ph}" Foreground="{_hex_argb(wc["placeholder"])}" FontSize="{fsize:g}" Padding="0,{max(0.0, (eh - fsize * 1.33) / 2):.1f},0,0" IsHitTestVisible="False" Panel.ZIndex="1">',
+                        '                <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed" /><Style.Triggers>',
+                        f'                    <DataTrigger Binding="{{Binding Text, ElementName={xname}}}" Value=""><Setter Property="Visibility" Value="Visible" /></DataTrigger>',
+                        '                </Style.Triggers></Style></TextBlock.Style>',
+                        '            </TextBlock>',
+                    ]
                 lines += [
                     f'            <Border {box_pos} Background="{bg_c}" BorderBrush="{bd_c}" BorderThickness="{wc["border_width"]:g}" CornerRadius="{rad:g}">',
-                    f'                <TextBox x:Name="{xname}"{bind_attr} Background="Transparent" BorderThickness="0" Foreground="{tx_c}" FontSize="{fsize:g}" Padding="{pad:g},0" VerticalContentAlignment="Center"{extra_ph}{pw_attr}{ro_attr} />',
+                    f'                <TextBox x:Name="{xname}"{bind_attr} Background="Transparent" BorderThickness="0" Foreground="{tx_c}" FontSize="{fsize:g}" Padding="{pad:g},0" CaretBrush="{tx_c}" VerticalContentAlignment="Center"{extra_ph}{pw_attr}{ro_attr} />',
                     '            </Border>',
                 ]
         elif node["kind"] == "scroll":
@@ -568,15 +731,23 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
             if el.get("label"):
                 lines.append(
                     f'            <TextBlock Canvas.Left="{x0 + 2:.1f}" Canvas.Top="{y0:.1f}" '
-                    f'Text="{_xaml_attr(el["label"])}" Foreground="#FFCBD5E1" '
+                    f'Text="{_xaml_attr(el["label"])}" Foreground="{_label_ink(el, colors)}" '
                     f'FontSize="{float(el.get("size", 13)):g}" FontWeight="SemiBold" />'
                 )
             vbind = f'{{Binding {bkey}, Mode=TwoWay}}' if dialect != "winui" else f'{{x:Bind ViewModel.{bkey}, Mode=TwoWay}}'
             step_attr = f' StepFrequency="{stp:g}"' if dialect == "winui" else f' TickFrequency="{stp:g}"'
-            lines.append(
-                f'            <Slider x:Name="{xname}" Canvas.Left="{x0:.1f}" Canvas.Top="{ey:.1f}" '
-                f'Width="{ew:.1f}" Height="{eh:.1f}" Minimum="{lo:g}" Maximum="{hi:g}"{step_attr} Value="{vbind}" />'
-            )
+            if el.get("label") and el.get("show_value", True):
+                shown = f'{{Binding {bkey}, StringFormat=0.##}}' if dialect == "wpf" else (
+                    f'{{x:Bind ViewModel.{bkey}, Mode=OneWay}}' if dialect == "winui" else f'{{Binding {bkey}}}')
+                lines.append(
+                    f'            <TextBlock Canvas.Left="{x0:.1f}" Canvas.Top="{y0:.1f}" Width="{ew:.1f}" TextAlignment="Right" Text="{shown}" '
+                    f'Foreground="{_hex_argb(_first_rgba(el.get("fill_color") or "#38bdf8", colors))}" FontSize="{float(el.get("size", 13)):g}" />')
+            head = (f'            <Slider x:Name="{xname}" Canvas.Left="{x0:.1f}" Canvas.Top="{ey:.1f}" '
+                    f'Width="{ew:.1f}" Height="{eh:.1f}" Minimum="{lo:g}" Maximum="{hi:g}"{step_attr} Value="{vbind}"')
+            if dialect == "wpf":
+                lines += [head + ' IsMoveToPointEnabled="True">', *_wpf_slider(el, colors), '            </Slider>']
+            else:
+                lines.append(head + ' />')
         elif node["kind"] == "toggle":
             el = node["el"]
             bkey = _pascal(el.get("bind") or _ident(node["id"]))
@@ -588,10 +759,18 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
                 )
             else:
                 cbind = f'{{Binding {bkey}, Mode=TwoWay}}' if dialect != "winui" else f'{{x:Bind ViewModel.{bkey}, Mode=TwoWay}}'
-                lines.append(
-                    f'            <CheckBox x:Name="{xname}" {pos} Content="{lbl}" '
-                    f'Foreground="#FFF8FAFC" IsChecked="{cbind}" />'
-                )
+                switch = str(el.get("variant", "switch")).lower() == "switch"
+                ink = _label_ink(el, colors)
+                if switch and dialect == "wpf":
+                    lines += [f'            <CheckBox x:Name="{xname}" {pos} Content="{lbl}" Foreground="{ink}" '
+                              f'FontSize="{float(el.get("size", 14)):g}" IsChecked="{cbind}">',
+                              *_wpf_switch(el, colors), '            </CheckBox>']
+                elif switch and dialect == "avalonia":
+                    lines.append(f'            <ToggleSwitch x:Name="{xname}" Canvas.Left="{x0:.1f}" Canvas.Top="{y0:.1f}" OnContent="{lbl}" '
+                                 f'OffContent="{lbl}" Foreground="{ink}" IsChecked="{cbind}" />')
+                else:
+                    lines.append(f'            <CheckBox x:Name="{xname}" {pos} Content="{lbl}" Foreground="{ink}" '
+                                 f'VerticalContentAlignment="Center" IsChecked="{cbind}" />')
         elif node["kind"] == "dropdown":
             el = node["el"]
             wc = widget_colors_summary(el, colors)
@@ -600,15 +779,17 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
             if el.get("label"):
                 lines.append(
                     f'            <TextBlock Canvas.Left="{x0 + 2:.1f}" Canvas.Top="{y0:.1f}" '
-                    f'Text="{_xaml_attr(el["label"])}" Foreground="#FFCBD5E1" '
+                    f'Text="{_xaml_attr(el["label"])}" Foreground="{_label_ink(el, colors)}" '
                     f'FontSize="{max(11.0, float(el.get("size", 14)) * 0.85):g}" FontWeight="SemiBold" />'
                 )
             sbind = f'{{Binding {bkey}, Mode=TwoWay}}' if dialect != "winui" else f'{{x:Bind ViewModel.{bkey}, Mode=TwoWay}}'
             lines.append(
                 f'            <ComboBox x:Name="{xname}" Canvas.Left="{x0:.1f}" Canvas.Top="{ey:.1f}" '
                 f'Width="{ew:.1f}" Height="{eh:.1f}" Background="{_hex_argb(wc["bg"])}" '
-                f'Foreground="{_hex_argb(wc["text"])}" SelectedIndex="{sbind}">'
+                f'Foreground="{_hex_argb(wc["text"])}" FontSize="{float(el.get("size", 14)):g}" SelectedIndex="{sbind}">'
             )
+            if dialect == "wpf":
+                lines += _wpf_combo(el, wc)
             for opt in (el.get("options") or []):
                 lines.append(f'                <ComboBoxItem Content="{_xaml_attr(opt)}" />')
             lines.append('            </ComboBox>')
@@ -621,6 +802,7 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
     xaml_path = folder / f"{cls}.{ext}"
     xaml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    refresh = _binding_refresh(c, nodes, dialect, xnames, colors)
     if dialect == "wpf":
         usings = "using System.Windows.Controls;"
         ctx_line = "            DataContext = ViewModel;"
@@ -633,6 +815,9 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
 
     cs_lines = [
         f"// {cls}.{ext}.cs - code-behind generated by uiforge-mcp",
+        *(["using System;", "using UIForge.Runtime;"] if refresh else []),
+        *({"wpf": ["using System.Windows;", "using System.Windows.Media;"], "avalonia": ["using Avalonia.Media;"],
+           "winui": ["using Microsoft.UI.Xaml;", "using Microsoft.UI.Xaml.Media;"]}[dialect] if refresh else []),
         usings,
         "",
         f"namespace {ns}",
@@ -645,14 +830,20 @@ def _write_xaml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dic
         "        {",
         "            InitializeComponent();",
         ctx_line,
+        *(["            ViewModel.PropertyChanged += (sender, args) => Refresh();", "            Refresh();"] if refresh else []),
         "        }",
+        *(["", "        /// <summary>Applies the data bindings; runs on every ViewModel change.</summary>",
+           "        private void Refresh()", "        {", *(f"            {line}" for line in refresh), "        }"] if refresh else []),
+        "", "        // uiforge:keep - your own members here survive the next export", "", "        // uiforge:end",
         "    }",
         "}",
     ]
     cs_path = folder / f"{cls}.{ext}.cs"
     cs_path.write_text("\n".join(cs_lines) + "\n", encoding="utf-8")
     vm_path = _write_dotnet_viewmodel(c, nodes, folder, cls, ns)
-    return [xaml_path, cs_path, vm_path]
+    runtime = folder / "UiForgeExpr.cs"
+    runtime.write_text(bindgen.CS_RUNTIME, encoding="utf-8")
+    return [xaml_path, cs_path, vm_path, runtime]
 
 
 def _write_qt_qml(c: dict, nodes: list[dict], folder: Path, base: str, colors: dict) -> list[Path]:
@@ -700,6 +891,31 @@ def _write_qt_qml(c: dict, nodes: list[dict], folder: Path, base: str, colors: d
         "",
     ]
 
+    live: dict[str, dict[str, str]] = {}
+    for r in bindgen.rules(c, nodes):
+        if not bindgen.supported(r, "qt-qml"):
+            continue
+        js, g = bindgen.qml_code(r, prop_map, c.get("data") or {}, colors), bindgen.geometry(r)
+        prop = r["prop"]
+        slot = live.setdefault(r["node"]["id"], {})
+        if prop in ("width", "height"):
+            slot[prop] = f"Math.max(0, ({js}) * {g['sx' if prop == 'width' else 'sy']:.6g})"
+        elif prop in ("x", "y"):
+            slot[prop] = f"({js}) + {g['dx' if prop == 'x' else 'dy']:.6g}"
+        elif prop == "rotation":
+            slot["transform"] = (f"Rotation {{ origin.x: width * {g['px']:.6g}; origin.y: height * {g['py']:.6g}; "
+                                 f"angle: ({js}) - {g['angle']:.6g} }}")
+        elif prop == "text":
+            slot["text"] = f"String({js})"
+        else:
+            slot[{"visible": "visible", "opacity": "opacity", "style.opacity": "opacity"}.get(prop, "color")] = js
+
+    def placed(node_id: str, x: float, y: float, w: float, h: float) -> list[str]:
+        own = live.get(node_id, {})
+        base_pos = {"x": f"{x:.1f}", "y": f"{y:.1f}", "width": f"{w:.1f}", "height": f"{h:.1f}"}
+        out_l = ["        " + "; ".join(f"{k}: {own.get(k, v)}" for k, v in base_pos.items())]
+        return out_l + [f"        {k}: {v}" for k, v in own.items() if k not in base_pos and k not in ("text", "color")]
+
     used_qids: set[str] = set()
     for node in nodes:
         x0, y0, x1, y1 = node["box"]
@@ -710,7 +926,7 @@ def _write_qt_qml(c: dict, nodes: list[dict], folder: Path, base: str, colors: d
             lines += [
                 "    Image {",
                 f"        id: {qid}",
-                f"        x: {x0:.1f}; y: {y0:.1f}; width: {nw:.1f}; height: {nh:.1f}",
+                *placed(node["id"], x0, y0, nw, nh),
                 f'        source: "{_c_str(node["file"])}"',
                 "        fillMode: Image.Stretch",
             ]
@@ -734,9 +950,9 @@ def _write_qt_qml(c: dict, nodes: list[dict], folder: Path, base: str, colors: d
             lines += [
                 "    Text {",
                 f"        id: {qid}",
-                f"        x: {x0:.1f}; y: {y0:.1f}; width: {nw:.1f}; height: {nh:.1f}",
-                f'        text: "{txt}"',
-                f'        color: "{col}"',
+                *placed(node["id"], x0, y0, nw, nh),
+                f"        text: {live.get(node['id'], {}).get('text', bindgen.quote(t['text']))}",
+                f"        color: {live.get(node['id'], {}).get('color', bindgen.quote(col))}",
                 f'        font.family: "{_c_str(t["font"])}"',
                 f"        font.pixelSize: {int(round(t['size']))}",
                 f"        font.bold: {'true' if _weight_int(t.get('weight')) >= 600 else 'false'}",
@@ -808,7 +1024,7 @@ def _write_qt_qml(c: dict, nodes: list[dict], folder: Path, base: str, colors: d
                 f"            {layout_cls} {{",
                 f"                spacing: {gap:g}",
             ]
-            for i, raw in enumerate(el.get("items") or []):
+            for i, raw in enumerate(live_items(el)):
                 title = (raw.get("title") or raw.get("label") or f"Item {i + 1}") if isinstance(raw, dict) else str(raw)
                 esc_t = _c_str(title)
                 lines += [
@@ -886,6 +1102,12 @@ def _imgui_col(rgba: tuple[int, int, int, int]) -> str:
     return f"ImVec4({rgba[0]/255:.3f}f, {rgba[1]/255:.3f}f, {rgba[2]/255:.3f}f, {rgba[3]/255:.3f}f)"
 
 
+def _cf(value: float) -> str:
+    """A C++ float literal: 200.0f, because 200f does not compile."""
+    text = f"{float(value):g}"
+    return text + ("f" if "." in text or "e" in text else ".0f")
+
+
 def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: dict) -> list[Path]:
     """Emit a self-contained C++17 Dear ImGui header (.hpp) with state struct, InputText & BeginChild scroll."""
     W, H = float(c["width"]), float(c["height"])
@@ -898,6 +1120,7 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
         f"// {base}_ui.hpp - generated by uiforge-mcp (C++ Dear ImGui) from canvas '{c['id']}' ({int(W)}x{int(H)})",
         "#pragma once",
         '#include "imgui.h"',
+        '#include "uiforge_expr.hpp"',
         "#include <functional>",
         "#include <string>",
         "",
@@ -918,7 +1141,7 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
         elif kind == "int":
             lines.append(f"    int {ident} = {int(v)};")
         elif kind == "float":
-            lines.append(f"    float {ident} = {float(v):g}f;")
+            lines.append(f"    float {ident} = {_cf(float(v))};")
         else:
             raw_s = str(v)
             buf_sz = max(256, len(raw_s.encode("utf-8")) + 64)
@@ -929,10 +1152,20 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
         "};",
         "",
         f"inline void Draw{cls}({cls}State& state, const char* title = \"{cls}\") {{",
-        f"    ImGui::SetNextWindowSize(ImVec2({W:g}f, {H:g}f), ImGuiCond_FirstUseEver);",
+        f"    ImGui::SetNextWindowSize(ImVec2({_cf(W)}, {_cf(H)}), ImGuiCond_FirstUseEver);",
         f"    ImGui::PushStyleColor(ImGuiCol_WindowBg, {_imgui_col(bg_rgba)});",
         "    if (ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoScrollbar)) {",
     ]
+
+    live: dict[str, dict[str, str]] = {}
+    for r in bindgen.rules(c, nodes):
+        if bindgen.supported(r, "imgui"):
+            live.setdefault(r["node"]["id"], {})[r["prop"]] = bindgen.code(
+                r, lambda k: f"uifx::V(state.{field_map.get(k, _ident(k))})" if k in field_map else "uifx::V(0)", "uifx::",
+                c.get("data") or {}, colors)
+            if r["prop"] in ("x", "y"):
+                g = bindgen.geometry(r)
+                live[r["node"]["id"]][r["prop"]] = f"(float)uifx::N({live[r['node']['id']][r['prop']]}) + {g['d' + r['prop']]:.4f}f"
 
     used_c_vars: set[str] = set()
     for node in nodes:
@@ -948,8 +1181,12 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
             cvar = f"{cvar}_{k_idx}"
         used_c_vars.add(cvar)
         rule = click_ids.get(nid)
+        own = live.get(nid, {})
+        cursor = f"ImVec2({own.get('x', f'{x0:.1f}f')}, {own.get('y', f'{y0:.1f}f')})"
+        if "visible" in own:
+            lines.append(f"        if (uifx::B({own['visible']})) {{")
         if node["kind"] == "image":
-            lines.append(f"        ImGui::SetCursorPos(ImVec2({x0:.1f}f, {y0:.1f}f));")
+            lines.append(f"        ImGui::SetCursorPos({cursor});")
             if rule:
                 sfx = f'if (state.onSfx) state.onSfx("{_c_str(rule["sfx"])}"); ' if rule.get("sfx") else ""
                 tgt = _c_str(rule.get("target", ""))
@@ -962,8 +1199,9 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
             col = _first_rgba(t["color"], colors)
             txt = _c_str(t["text"])
             lines += [
-                f"        ImGui::SetCursorPos(ImVec2({x0:.1f}f, {y0:.1f}f));",
-                f'        ImGui::TextColored({_imgui_col(col)}, "%s", "{txt}");',
+                f"        ImGui::SetCursorPos({cursor});",
+                f'        ImGui::TextColored({_imgui_col(col)}, "%s", '
+                + (f"uifx::S({own['text']}).c_str());" if "text" in own else f'"{txt}");'),
             ]
         elif node["kind"] == "input":
             el = node["el"]
@@ -981,7 +1219,7 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
             lines += [
                 f"        ImGui::SetCursorPos(ImVec2({x0:.1f}f, {ey:.1f}f));",
                 f"        ImGui::PushItemWidth({ew:.1f}f);",
-                f"        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, {rad:g}f);",
+                f"        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, {_cf(rad)});",
                 f"        ImGui::PushStyleColor(ImGuiCol_FrameBg, {_imgui_col(wc['bg'])});",
                 f"        ImGui::PushStyleColor(ImGuiCol_Text, {_imgui_col(wc['text'])});",
                 f'        ImGui::InputTextWithHint("##{cid}", "{ph}", state.{bkey}, sizeof(state.{bkey}), {" | ".join(flags)});',
@@ -996,11 +1234,11 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
             flags = "ImGuiWindowFlags_HorizontalScrollbar" if str(el.get("direction", "vertical")).lower() in ("horizontal", "both") else "0"
             lines += [
                 f"        ImGui::SetCursorPos(ImVec2({x0:.1f}f, {y0:.1f}f));",
-                f"        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, {rad:g}f);",
+                f"        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, {_cf(rad)});",
                 f"        ImGui::PushStyleColor(ImGuiCol_ChildBg, {_imgui_col(wc['bg'])});",
                 f'        if (ImGui::BeginChild("##{cid}", ImVec2({nw:.1f}f, {nh:.1f}f), true, {flags})) {{',
             ]
-            for i, raw in enumerate(el.get("items") or []):
+            for i, raw in enumerate(live_items(el)):
                 title = (raw.get("title") or raw.get("label") or f"Item {i + 1}") if isinstance(raw, dict) else str(raw)
                 esc_t = _c_str(title)
                 lines.append(f'            ImGui::Selectable("{esc_t}##{cid}_{i}");')
@@ -1019,7 +1257,7 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
             lines += [
                 f"        ImGui::SetCursorPos(ImVec2({x0:.1f}f, {ey:.1f}f));",
                 f"        ImGui::PushItemWidth({ew:.1f}f);",
-                f'        ImGui::SliderFloat("{lbl}##{cid}", &state.{bkey}, {float(el.get("min", 0.0)):g}f, {float(el.get("max", 100.0)):g}f);',
+                f'        ImGui::SliderFloat("{lbl}##{cid}", &state.{bkey}, {_cf(float(el.get("min", 0.0)))}, {_cf(float(el.get("max", 100.0)))});',
                 "        ImGui::PopItemWidth();",
             ]
         elif node["kind"] == "toggle":
@@ -1046,6 +1284,8 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
                 f'        ImGui::Combo("{lbl}##{cid}", &state.{bkey}, {cvar}_items, {len(opts)});',
                 "        ImGui::PopItemWidth();",
             ]
+        if "visible" in own:
+            lines.append("        }")
 
     lines += [
         "    }",
@@ -1057,7 +1297,9 @@ def _write_imgui(c: dict, nodes: list[dict], folder: Path, base: str, colors: di
     ]
     out = folder / f"{base}_ui.hpp"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return [out]
+    runtime = folder / "uiforge_expr.hpp"
+    runtime.write_text(bindgen.CPP_RUNTIME, encoding="utf-8")
+    return [out, runtime]
 
 
 def write_desktop(engine: str, c: dict, nodes: list[dict], folder: Path, base: str, colors: dict) -> tuple[list[Path], str]:
@@ -1066,13 +1308,13 @@ def write_desktop(engine: str, c: dict, nodes: list[dict], folder: Path, base: s
     cls = _pascal(base)
     if eng == "wpf":
         return (_write_xaml(c, nodes, folder, base, colors, "wpf"),
-                f"Add {cls}.xaml, {cls}.xaml.cs and {cls}ViewModel.cs (plus PNGs as Content) to your C# WPF (.NET 8/9 or .NET Framework 4.8) project.")
+                f"Add {cls}.xaml, {cls}.xaml.cs and {cls}ViewModel.cs and UiForgeExpr.cs (PNGs and fonts as Resource) to your C# WPF (.NET 8/9 or .NET Framework 4.8) project.")
     if eng == "avalonia":
         return (_write_xaml(c, nodes, folder, base, colors, "avalonia"),
-                f"Add {cls}.axaml, {cls}.axaml.cs and {cls}ViewModel.cs to your cross-platform .NET Avalonia UI project.")
+                f"Add {cls}.axaml, {cls}.axaml.cs {cls}ViewModel.cs and UiForgeExpr.cs to your cross-platform .NET Avalonia UI project.")
     if eng == "winui":
         return (_write_xaml(c, nodes, folder, base, colors, "winui"),
-                f"Add {cls}.xaml, {cls}.xaml.cs and {cls}ViewModel.cs to your Windows App SDK / WinUI 3 project.")
+                f"Add {cls}.xaml, {cls}.xaml.cs {cls}ViewModel.cs and UiForgeExpr.cs to your Windows App SDK / WinUI 3 project.")
     if eng == "qt-qml":
         return (_write_qt_qml(c, nodes, folder, base, colors),
                 f"Load {cls}.qml in your C++ Qt 6 QQmlApplicationEngine with the exported PNG assets alongside it.")

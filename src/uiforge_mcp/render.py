@@ -385,8 +385,34 @@ def _pattern_cov(spec: dict, kind: str, size: tuple[int, int], origin: tuple[flo
         n = fxlib.fractal_noise(rx, ry, float(cell), int(spec.get("octaves", 4)), seed)
         contrast = np.float32(float(spec.get("contrast", 1)))
         return np.clip((n - np.float32(0.5)) * contrast + np.float32(0.5), 0, 1)
-    raise ValueError(f"Unknown fill type '{kind}'. Use linear, radial, conic, shader, stripes, dots, grid, hex, carbon, "
+    raise ValueError(f"Unknown fill type '{kind}'. Use linear, radial, conic, mesh, shader, stripes, dots, grid, hex, carbon, "
                      "brushed, clouds or image.")
+
+
+def _mesh(spec: dict, colors: dict, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Freeform gradient: every point [x, y, colour, weight?] (0..1 of the box) glows into its surroundings."""
+    points = spec.get("points")
+    if not isinstance(points, (list, tuple)) or len(points) < 2 or not all(
+            isinstance(p, (list, tuple)) and len(p) in (3, 4) for p in points):
+        raise ValueError('mesh gradient needs points: [[x, y, colour], [x, y, colour, weight], ...] with x / y from 0 to 1')
+    power = np.float32(max(0.5, min(6.0, float(spec.get("smooth", 2.0)))))
+    uu, vv = u[None, :], v[:, None]
+    total = np.zeros((len(v), len(u)), dtype=np.float32)
+    acc = np.zeros((len(v), len(u), 4), dtype=np.float32)
+    for p in points:
+        r, g, b, a = parse_color(p[2], colors)
+        lab = fxlib.encode_space(np.array([r, g, b], dtype=np.float64), "oklab")
+        dist = (uu - np.float32(p[0])) ** 2 + (vv - np.float32(p[1])) ** 2
+        weight = np.float32(p[3] if len(p) == 4 else 1.0) / (dist + np.float32(0.004)) ** power
+        total += weight
+        weight = weight * np.float32(a / 255.0)
+        for i in range(3):
+            acc[..., i] += weight * np.float32(lab[i])
+        acc[..., 3] += weight
+    alpha = np.maximum(acc[..., 3:4], np.float32(1e-9))
+    rgb = fxlib.decode_space((acc[..., :3] / alpha).astype(np.float64), "oklab").astype(np.float32)
+    grain = np.random.default_rng(7).uniform(-0.5, 0.5, total.shape + (1,)).astype(np.float32)  # hides banding
+    return np.concatenate([rgb + grain, acc[..., 3:4] / total[..., None] * np.float32(255.0)], axis=-1)
 
 
 def _paint_surface(mask: Image.Image, spec: Any, box_px: Box, colors: dict, k: float,
@@ -426,6 +452,8 @@ def _paint_surface(mask: Image.Image, spec: Any, box_px: Box, colors: dict, k: f
                 bump_full[cy0:cy1, cx0:cx1] = sub_h
             else:
                 bump_full = sub_h
+    elif kind == "mesh":
+        rgba = _mesh(spec, colors, (np.arange(cw, dtype=np.float32) + 0.5 - x0) / bw, (np.arange(ch, dtype=np.float32) + 0.5 - y0) / bh)
     elif kind in ("linear", "radial", "conic", "diamond"):
         space = str(spec.get("space", "srgb")).lower()
         offs, cols = _stops(spec, colors, space)
@@ -897,6 +925,8 @@ class TextLayout:
                 self.warnings.append(f"{el.get('id')}: font '{self.family or 'Inter'}' has no OpenType "
                                      f"{', '.join(missing)} - pick a font that has it{hint}")
 
+        if el.get("_fit_size"):
+            self.size = min(self.size, float(el["_fit_size"]))
         self._load()
         if fit_width:
             min_size = float(el.get("min_size", 8))
@@ -2184,7 +2214,7 @@ class Renderer:
             return None
         if t in ("input", "slider", "toggle", "dropdown") and el.get("bind"):
             return None
-        if st.get("backdrop_blur") or st.get("glass"):
+        if st.get("backdrop_blur") or st.get("glass") or st.get("backdrop_shader"):
             return None
         fill = st.get("fill")
         if isinstance(fill, dict) and str(fill.get("type", "")).lower() == "image":
@@ -2565,6 +2595,9 @@ class Renderer:
     def _draw_elements(self, img: Image.Image, elements: list[dict], margin: int = 0) -> None:
         for el in elements:
             try:
+                own = el.get("style")
+                if isinstance(own, dict) and own.get("backdrop_shader") and _is_none(own.get("fill")):
+                    el = {**el, "style": {**own, "fill": "#ffffff@0.004"}}  # something must mark the shape
                 result = self.render_element(el)
             except ValueError as exc:
                 if str(exc).startswith("Element '"):
@@ -2574,7 +2607,7 @@ class Renderer:
                 continue
             layer, ox, oy, blend = result
             st_el = self._nums(resolve_style(el.get("style"), self.theme))
-            if st_el.get("backdrop_blur") or st_el.get("glass"):
+            if st_el.get("backdrop_blur") or st_el.get("glass") or st_el.get("backdrop_shader"):
                 self._backdrop(img, el, (ox, oy, layer.width, layer.height), margin, st_el)
             composite(img, layer, ox + margin, oy + margin, blend)
 
@@ -2600,6 +2633,16 @@ class Renderer:
             out = fxlib.blur_image(patch, r_px, t)
         if glass:
             out = fxlib.glass(out, mask, glass, self.k, self.colors)
+        warp = st.get("backdrop_shader")
+        box = mask.getbbox()
+        if warp and box:
+            if not isinstance(warp, dict) or "code" not in warp:
+                raise ValueError('backdrop_shader needs {"code": "...", "params": {...}} reading tex_r/g/b(u, v)')
+            tex = np.asarray(out.crop(box), dtype=np.float32) / np.float32(255.0)
+            rgba, _ = shader.evaluate_surface({**warp, "_texture": tex}, (box[2] - box[0], box[3] - box[1]),
+                                              (0, 0, box[2] - box[0], box[3] - box[1]), self.k, self.colors)
+            out = out.copy()
+            out.paste(Image.fromarray(np.clip(rgba + 0.5, 0, 255).astype(np.uint8), "RGBA"), box[:2])
         img.paste(Image.composite(out, patch, mask), (x0, y0))
 
     def _luminance_mask(self, target: dict, region) -> Image.Image:

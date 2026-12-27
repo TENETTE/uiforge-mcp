@@ -127,6 +127,10 @@ def fallback_chain(fonts, primary_path: str | None, var_weight: int | None, weig
     chain = []
     if primary_path:
         chain.append(_Font(primary_path, var_weight, size_px, axes))
+    # The bundled Inter before system fonts: a missing "ş" must not come from a Japanese face.
+    inter, inter_weight, _ = fonts.resolve("Inter", weight)
+    if inter and inter != primary_path:
+        chain.append(_Font(inter, inter_weight, size_px))
     bold = weight >= 600
     for script in _NOTO:
         p = NOTO_DIR / f"NotoSans{script}-{'Bold' if bold else 'Regular'}.ttf"

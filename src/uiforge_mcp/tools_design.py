@@ -710,7 +710,8 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
     with a different direction, plus a contact sheet comparing them with the original.
 
     vary (default all): "palette" (hue-shifted colour scheme - theme tokens are overridden on the copy only,
-      hand-typed colours are shifted too), "shape" (sharp / round / cut corners and lighter / heavier
+      hand-typed colours are shifted too), "layout" (parts mirrored left to right, or gathered in one centred
+      column), "shape" (sharp / round / cut corners and lighter / heavier
       strokes), "type" (a different display + body font pairing; big text gets the display font).
     seed changes which directions are picked. Look at the sheet, keep the copy you like (continue editing
     it, or copy what works back), and delete the others with delete_canvas."""
@@ -718,11 +719,11 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
     from .server import contact_sheet
     st = store()
     src = st.get(canvas)
-    vary = _maybe_json(vary) or ["palette", "shape", "type"]
+    vary = _maybe_json(vary) or ["palette", "shape", "type", "layout"]
     vary = [vary] if isinstance(vary, str) else list(vary)
-    bad = set(vary) - {"palette", "shape", "type"}
+    bad = set(vary) - {"palette", "shape", "type", "layout"}
     if bad:
-        raise ValueError(f"vary takes palette, shape, type (got {', '.join(sorted(bad))})")
+        raise ValueError(f"vary takes palette, shape, type, layout (got {', '.join(sorted(bad))})")
     count = max(1, min(8, int(count)))
     rng = random.Random(seed)
     theme_colors = {**st.theme.get("colors", {}), **(src.get("colors") or {})}
@@ -782,6 +783,9 @@ def make_variations(canvas: str, count: int = 3, vary: list[str] | None = None, 
                 if el["type"] == "text":
                     el["font"] = display if float(el.get("size") or 0) >= big else body
             desc.append(f"{display} + {body}")
+        if "layout" in vary:
+            from .reflow import rearrange
+            desc.append(rearrange(st, clone, "mirror" if (i + seed) % 2 else "column"))
         st.save_canvas(clone)
         made.append(clone["id"])
         notes.append({"canvas": clone["id"], "direction": ", ".join(desc)})

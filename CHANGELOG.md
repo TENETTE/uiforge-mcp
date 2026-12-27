@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Open design - presets are starting points, not limits:**
+  - `batch` is a drawing language: `let`, `repeat` over counts or data, `when`, relative expressions (`"panel.right + 12"`, `"50% - g"`), several canvases per call; every mistake is reported at once.
+  - `define` makes components, frames, styles and icons (also from a folder of SVGs) that work like built-in ones; `batch(explain=true)` opens built-in parts; `copy_library` moves parts between projects on request.
+  - Misspelled arguments, properties and style keys are reported with the likely name instead of being ignored.
+- **Looks:** composites now follow the theme's `button` / `panel` styles, so the nine presets really differ; readable ink is chosen from the painted surface; form widgets use theme tokens; gold, iron and tech frames redrawn as crisp vectors; equal slots share one text size; Turkish capitals (İ).
+- **Metals:** gold, bronze and copper keep their colour in highlights instead of burning to white on thin mouldings, and slanted or curved bevels no longer show stair steps (also on canvases saved earlier).
+- **Calmer surfaces:** `noise` as a plain number adapts to the surface brightness (dark panels looked gritty and blotchy; the object form keeps exact amounts), frame glows no longer have a bright dot in the centre, `steel`, `iron` and `carbon_twill` lost their flickering lines and the last two are dark again; exported WebP pictures stay lossless while small, so dark gradients show no coloured rings.
+- **New drawing:** `add_rich_text`, `add_chart`, `add_table`, mesh gradients, spring eases, path morphing, shader loops and textures, `backdrop_shader`, nested groups with `transform_elements`, canvases up to 16384 px.
+- **Live exports:** data bindings work in web, React, Godot, Unity (UI Toolkit and uGUI), WPF, Avalonia, WinUI, Qt, Roblox and mostly ImGui; computed `set_data`, `when`, `timer:` and `change:` in web, React, Godot and Unity UI Toolkit, on click also in .NET. Whatever stays static is listed under `unsupported_bindings` / `unsupported_interactions`. WPF controls keep their design and fonts; ImGui headers compile; hand-written regions survive re-export.
+- **Web:** `layout="responsive"` includes a phone layout; page language, headings and button names for screen readers; lists bound to data.
+- **Together:** `compare_to`, `verify_export` (really runs web and WPF exports), notes in the Studio (`get_notes`), `import_html`, `make_variations` with layouts, neutral `composition` facts and `ignore` in `review_canvas`.
+- **Tests:** visual baseline for every style and frame.
 - **Parallel projects and sessions (`store.py`, `server.py`):**
   - Every project folder now has its own workspace; before, all projects without `.uiforge/` shared the canvases, theme and exports of `~/UIForge`. Linked Git worktrees use their main checkout's workspace.
   - Servers without a project folder (chat apps, remote HTTP) offer an optional `project` argument on every tool.

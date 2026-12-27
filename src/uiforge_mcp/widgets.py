@@ -27,6 +27,12 @@ def _f(el: dict, key: str, default: float) -> float:
         return default
 
 
+def live_items(el: dict, data: dict | None = None) -> list:
+    """Rows of a scroll list: the canvas data it is bound to, else its own items."""
+    rows = (data or {}).get(el.get("bind")) if el.get("bind") else None
+    return rows if isinstance(rows, list) else el.get("items") or []
+
+
 def _as_bool(raw: Any) -> bool:
     if isinstance(raw, str):
         return raw.strip().lower() not in ("", "0", "false", "no", "off", "null", "none")
@@ -330,7 +336,7 @@ def _render_scroll(renderer, el: dict, st: dict, region: tuple[int, int, int, in
     direction = str(el.get("direction") or "vertical").lower()
     show_bar = bool(el.get("show_scrollbar", True))
     sb_w = _f(el, "scrollbar_width", 6.0) if show_bar else 0.0
-    items = el.get("items") or []
+    items = live_items(el, data_map)
     scroll_off = max(0.0, min(1.0, _f(el, "scroll_offset", 0.0)))
     inner_w = max(24.0, ew - pad * 2 - (sb_w + 8.0 if (show_bar and direction != "horizontal") else 0.0))
     inner_h = max(24.0, eh - pad * 2 - (sb_w + 8.0 if (show_bar and direction == "horizontal") else 0.0))

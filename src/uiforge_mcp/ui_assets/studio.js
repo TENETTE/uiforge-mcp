@@ -339,6 +339,7 @@
     renderElementsList(c.elements || []);
     renderBindingsAndAnim(c);
     renderVersions(c.versions || []);
+    renderNotes(c.notes || []);
     if (state.selectedId && c.raw_elements[state.selectedId]) {
       selectElement(state.selectedId);
     } else {
@@ -1195,6 +1196,56 @@
     $("btn-ids").setAttribute("aria-pressed", String(state.showIds));
     refreshStageImage();
   };
+  // Notes for the AI: click a spot, write what should change; the AI reads them with get_notes
+  let noteAt = null;
+  function setNoting(on) {
+    $("btn-note").classList.toggle("on", on);
+    $("btn-note").setAttribute("aria-pressed", String(on));
+    $("stage-img").classList.toggle("noting", on);
+    if (!on) $("note-form").hidden = true;
+  }
+  $("btn-note").onclick = () => setNoting(!$("stage-img").classList.contains("noting"));
+  $("note-cancel").onclick = () => setNoting(false);
+  $("note-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = $("note-text").value.trim();
+    if (!text || !noteAt) return;
+    await apiOp("add_note", { canvas: state.canvasId, text, x: noteAt[0], y: noteAt[1] });
+    $("note-text").value = "";
+    setNoting(false);
+    await loadCanvas(state.canvasId);
+  };
+  function openNoteForm(x, y) {
+    noteAt = [Math.round(x), Math.round(y)];
+    const f = $("note-form");
+    f.style.left = `${Math.min(70, (x / state.canvas.width) * 100)}%`;
+    f.style.top = `${Math.min(75, (y / state.canvas.height) * 100)}%`;
+    f.hidden = false;
+    $("note-text").focus();
+  }
+  function renderNotes(notes) {
+    const box = $("note-pins");
+    box.innerHTML = "";
+    notes.forEach((n) => {
+      const el = (state.canvas.elements || []).find((e) => e.id === n.element);
+      const x = n.x ?? (el && el.bbox_xywh ? el.bbox_xywh[0] : 0), y = n.y ?? (el && el.bbox_xywh ? el.bbox_xywh[1] : 0);
+      const pin = document.createElement("button");
+      pin.className = "note-pin";
+      pin.type = "button";
+      pin.textContent = n.id.slice(1);
+      pin.title = `${n.text}\n(click to remove)`;
+      pin.setAttribute("aria-label", `Note ${n.id.slice(1)}: ${n.text}`);
+      pin.style.left = `${(x / state.canvas.width) * 100}%`;
+      pin.style.top = `${(y / state.canvas.height) * 100}%`;
+      pin.onclick = async () => {
+        if (!window.confirm(`${n.text}\n\nRemove this note?`)) return;
+        await apiOp("resolve_note", { canvas: state.canvasId, id: n.id, delete: true });
+        await loadCanvas(state.canvasId);
+      };
+      box.appendChild(pin);
+    });
+  }
+
   $("btn-guides").onclick = () => {
     state.showGuides = !state.showGuides;
     $("btn-guides").classList.toggle("on", state.showGuides);
@@ -1333,6 +1384,11 @@
   imgEl.onmousedown = (ev) => {
     if (!state.canvas || ev.button !== 0) return;
     const [x, y] = canvasXY(ev);
+    if (imgEl.classList.contains("noting")) {
+      ev.preventDefault();
+      openNoteForm(x, y);
+      return;
+    }
     const els = state.canvas.elements || [];
     let hit = null;
     for (let i = els.length - 1; i >= 0; i--) {
