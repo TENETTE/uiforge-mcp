@@ -58,6 +58,27 @@ Albedo, Tangent Normal (OpenGL `+Y` & DirectX `-Y`), Roughness, Metallic, AO, He
 
 ---
 
+## Own Looks: Drawing Language, Charts & Phone Layout
+
+Drawn by [`examples/demo_open_design.py`](../examples/demo_open_design.py) with a custom theme and no preset.
+
+![Dashboard with chart, donut and table](../examples/dashboard.png)
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="../examples/dashboard_phone.png" alt="The same dashboard on a phone" width="100%" /><br />
+      <strong>Phone version in one call (<code>resize_canvas(390, reflow=true)</code>)</strong>
+    </td>
+    <td width="67%" valign="top">
+      <img src="../examples/skill_wheel.png" alt="Skill wheel" width="100%" /><br />
+      <strong>Skill wheel: <code>repeat</code>, <code>sin</code> / <code>cos</code> and an own <code>define</code> component</strong>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Game HUDs, UI Kits, Variations & Vector Output
 
 <table>
@@ -128,6 +149,8 @@ Albedo, Tangent Normal (OpenGL `+Y` & DirectX `-Y`), Roughness, Metallic, AO, He
 | **Layers (4)** | `create_layer`, `update_layer`, `delete_layer`, `set_layer` |
 | **Drawing, Frames, Icons, Composites & Layout (28)** | `add_rect`, `add_ellipse`, `add_line`, `add_polygon`, `add_path`, `add_arc`, `add_ticks`, `add_text`, `add_image`, `add_instance`, `add_svg`, `add_frame`, `add_icon`, `add_input`, `add_scroll`, `add_slider`, `add_toggle`, `add_dropdown`, `add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`, `add_stack`, `add_grid`, `add_split`, `import_screenshot` |
 | **Editing & Layout (18)** | `update_element`, `delete_elements`, `duplicate_element`, `boolean_elements`, `path_ops`, `restyle`, `find_elements`, `vectorize_image`, `move_elements`, `reorder_element`, `align_elements`, `arrange_elements`, `scatter`, `copy_elements`, `set_pin`, `batch`, `undo`, `redo` |
+| **Building Blocks & Data Screens (7)** | `define`, `get_library`, `copy_library`, `add_rich_text`, `add_chart`, `add_table`, `transform_elements` |
+| **Compare, Verify & Notes (6)** | `compare_to`, `verify_export`, `import_html`, `add_note`, `get_notes`, `resolve_note` |
 | **Data, States & i18n (6)** | `set_binding`, `set_state`, `delete_state`, `generate_from_template`, `set_strings`, `get_strings` |
 | **Checks, QA, Studio & MCP App (7)** | `live_preview`, `open_studio`, `review_canvas`, `qa_screen`, `inspect_pixels`, `view_image`, `preview_nine_slice` |
 | **Animation (7)** | `create_animation`, `set_keyframes`, `delete_keyframes`, `get_animations`, `delete_animation`, `preview_animation`, `export_animation` |

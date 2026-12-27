@@ -122,6 +122,9 @@ def _fit_part(el: dict, box: Box, old: Box, new: Box) -> None:
                 room = target - (a if a <= b else b) - min(a, b, 12)
                 if length > room > 12:
                     el["fit_width"] = min(float(el.get("fit_width") or room), room)
+            elif axis == 0 and el.get("type") == "text" and length >= whole - 6:  # a text on its own keeps its side
+                side = str(el.get("anchor") or "left")
+                delta += grow if side.endswith("right") else 0 if side.endswith("left") else grow / 2
             elif abs(a - b) <= 3:
                 delta += grow / 2
             elif a > b:

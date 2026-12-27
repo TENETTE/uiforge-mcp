@@ -59,7 +59,7 @@ pip install "uiforge-mcp[nvidia]"   # CUDA 12 + WebGPU
 pip install "uiforge-mcp[wgpu]"     # AMD / Intel / Apple Metal
 pip install "uiforge-mcp[desktop]"  # pywebview yerel pencere
 
-# Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); odaklı toolset ile %79'a kadar azalt
+# Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); odaklı toolset ile %77'ye kadar azalt
 uiforge-mcp mcp --toolset game   # full (varsayılan) | game | desktop | web | core
 ```
 
@@ -98,8 +98,26 @@ Bu ayrımdan önceki canvaslar `~/UIForge` içinde durur; `duplicate_canvas("sha
 
 - **Deterministik Vektör + Cook-Torrance GGX PBR:** CPU, CUDA ve WebGPU WGSL denkliğine sahip 39 hazır materyal, özel `.hdr`/`.exr` IBL, canlı PBR ayar paneli ve özel materyal kaydetme, HarfBuzz BiDi/Hintçe tipografi ve 3B kavisli visor perspektifi.
 - **Tam Özellikli Studio UI:** 3 hazır başlangıç şablonu, 8 noktalı boyutlandırma tutamakları, manyetik hizalama çizgileri, `Shift+Tık` çoklu seçim, satır içi metin düzenleme, `Ctrl+K` Komut Paleti, Koyu/Açık tema, Renk Körlüğü & Pseudo-Loc simülatörü, Çoklu Cihaz Matrisi, CSS/Tailwind/shadcn token içe aktarıcı ve WCAG kontrast denetimi.
-- **Kendi Yapı Taşların:** `batch` içinde değişken, döngü, koşul ve göreli ölçü var; `define` her çizimi hazır parça gibi çalışan bir bileşene, çerçeveye, stile veya ikona çevirir. Hazır parçalar başlangıçtır, sınır değildir.
+- **Kendi Yapı Taşların:** `batch` içinde değişken, döngü, koşul, göreli ölçü ve `sin` / `cos` var; `define` her çizimi hazır parça gibi çalışan bir bileşene, çerçeveye, stile veya ikona çevirir, `explain=true` hazır parçaların içini açar. Hazır parçalar başlangıçtır, sınır değildir; yanlış yazılan parametre doğru adıyla bildirilir.
+- **Veri Ekranları:** `add_chart` (çizgi, alan, çubuk, halka, mini), `add_table` ve `add_rich_text` ekseni, sütunları ve satır kırmayı gerçek içerikten hesaplar; `resize_canvas(reflow=true)` hepsini telefon için yeniden çizer.
+- **Çıktıda Canlı Mantık:** veri bağlama, hesaplanan `set_data`, koşul, zamanlayıcı ve değişim tetikleyicileri; her çıktı canlı tutamadığını adıyla söyler (`unsupported_bindings`, `unsupported_interactions`).
+- **Denetlenebilir:** `verify_export` web ve WPF çıktısını gerçekten çalıştırıp farkı ölçer, `compare_to` referans görselle karşılaştırır, `review_canvas` kontrast ve yerleşimi denetler; Studio'da bıraktığın notları AI `get_notes` ile okur.
 - **121 Çekirdek İşlem + 142 Saf MIT Vektör İkon + 9 AAA Çerçeve:** Yerel `input`, `scroll`, `slider`, `toggle` ve `dropdown` bileşenleri, oyun UI kompozitleri (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), sıfır-matematik Flex/Grid/Split yerleşimi (`add_stack`, `add_grid`, `add_split`), atomik geri alma (rollback) ve tek adımlı geri alma, tek çağrılık `qa_screen`, çok ekranlı `export_project`, `import_screenshot` v2 ve piksel `visual_diff`.
+
+<img src="examples/dashboard.png" alt="Dashboard drawn with add_chart, add_table and a custom theme" width="100%" />
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="examples/dashboard_phone.png" alt="The same dashboard re-flowed for a phone" width="100%" /><br />
+      <strong>Tek çağrı: <code>resize_canvas(390, reflow=true)</code></strong>
+    </td>
+    <td width="67%" valign="top">
+      <img src="examples/skill_wheel.png" alt="Skill wheel drawn with loops, sin / cos and an own component" width="100%" /><br />
+      <strong>Hazır parça yok: döngü, <code>sin</code> / <code>cos</code> ve kendi bileşeni (<a href="examples/demo_open_design.py">kaynak</a>)</strong>
+    </td>
+  </tr>
+</table>
 
 <table>
   <tr>
@@ -134,7 +152,7 @@ Bu ayrımdan önceki canvaslar `~/UIForge` içinde durur; `duplicate_canvas("sha
 | --- | --- |
 | **Oyun Motorları** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` oluşturucu), **Unity 6** (UI Toolkit + uGUI C# + `UiScreenRouter.cs`), **Godot 4** (`.tscn`'ye otomatik bağlı `_controller.gd` + `UIManager.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
 | **Masaüstü Uygulamaları** | **C# .NET** (`WPF` XAML + ViewModel, `Avalonia`, `WinUI 3`), **C++** (`Qt 6 QML`, tek başlıklı `Dear ImGui` C++17) |
-| **Web ve Token'lar** | **React 19 TSX / Tailwind v4** (çalışır Vite başlangıç projesi), **HTML5/CSS3** ve tek dosya HTML (otomatik WebP PBR + canlı bağlama + paylaşımlı durum + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn içe aktarma |
+| **Web ve Token'lar** | **React 19 TSX / Tailwind v4** (çalışır Vite başlangıç projesi), **HTML5/CSS3** ve tek dosya HTML (`layout="responsive"` ile telefon düzeni, canlı bağlama, paylaşımlı durum, Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn içe aktarma |
 | **Varlıklar ve PBR Haritalar** | Albedo / Tangent Normal (OpenGL & DirectX) / Roughness / Metallic / AO / Height / ORM, PNG, düzenlenebilir SVG, PackBits PSD, PDF, sprite atlasları, BMFont |
 | **Hareket ve Video** | **dotLottie v2** (`.lottie` + etkileşimli Durum Makinesi), Lottie JSON, H.264 MP4 / VP9 WebM, GIF, APNG, WebP, sprite sheet |
 
@@ -146,13 +164,13 @@ Bu ayrımdan önceki canvaslar `~/UIForge` içinde durur; `duplicate_canvas("sha
 
 | İş Yükü | CPU (OpenCV SIMD) | WebGPU (`wgpu` Vulkan) | Hibrit `auto` (CUDA + WebGPU) |
 | --- | ---: | ---: | ---: |
-| `512×512` kesin Öklid SDF (`distance_field`) | **2.69 ms** | 2.69 ms *(CPU SIMD)* | 2.69 ms *(CPU SIMD)* |
-| `512×512` prosedürel shader (`fbm` + `ridged` + `voronoi`) | 143.9 ms | **4.16 ms** (35×) | **1.13 ms** (127× CUDA) |
-| `512×512` Cook-Torrance GGX PBR + Studio IBL | 283.5 ms | **38.1 ms** (7.4×) | **37.3 ms** (7.6×) |
-| 18 Cook-Torrance PBR kartı (`1200×800`, soğuk / cache) | 531 ms / **7.8 ms** | 527 ms / **7.6 ms** | 572 ms / **7.5 ms** |
+| `512×512` piksel altı kenar uzaklığı (`distance_field`) | 19.8 ms | 18.9 ms *(CPU SIMD)* | 19.4 ms *(CPU SIMD)* |
+| `512×512` prosedürel shader (`fbm` + `ridged` + `voronoi`) | 172 ms | **6.6 ms** (26×) | **1.0 ms** (170× CUDA) |
+| `512×512` Cook-Torrance GGX PBR + Studio IBL | 232 ms | **62 ms** (3.7×) | **60 ms** (3.9×) |
+| 18 Cook-Torrance PBR kartı (`1200×800`, soğuk / cache) | 711 ms / **9.8 ms** | 691 ms / **8.2 ms** | 652 ms / **8.5 ms** |
 | 21 kare `1280×720` HUD sprite sheet | 4.23 sn | 4.06 sn | **2.95 sn** (1.4×) |
 
-<sub>Donanım GPU ölçümleri NVIDIA RTX 4060 Ti üzerinde alındı. AMD, Intel ve Apple Silicon (Metal) taşınabilir WGSL (`wgpu-py`) ile hedeflenir — bkz. [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).</sub>
+<sub>Donanım GPU ölçümleri NVIDIA RTX 4060 Ti üzerinde alındı; sprite sheet satırı daha eski bir derlemeden. AMD, Intel ve Apple Silicon (Metal) taşınabilir WGSL (`wgpu-py`) ile hedeflenir — bkz. [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).</sub>
 
 ---
 

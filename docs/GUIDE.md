@@ -35,6 +35,11 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 
 ## 3. Tüm Yetenekler
 
+- **Çizim Dili (`batch`):** `let` (değişken), `repeat` (`count` / `over`), `when` (koşul), sayılarda ifade (`"panel.right + 12"`, `"prev.bottom + 8"`, `"50% - g"`), derece ile `sin` / `cos`, işlem başına `canvas`. Hataların hepsi tek seferde, doğru adıyla döner; hata varsa hiçbir şey değişmez. Ayrıntı: `guide("program")`.
+- **Kendi Parçaların (`define`):** `component`, `frame`, `style`, `icon` (SVG klasörü dahil). Hazır parçalarla aynı şekilde kullanılır; `batch(explain=true)` hazır parçaların sade işlemlerini verir. Butonlar temanın `button`, slot / kart / ikincil butonlar `panel` stilini izler.
+- **Veri Ekranları:** `add_chart` (`line`, `area`, `bar`, `donut`, `spark`), `add_table` (sayı sütunları sağa yaslı, renkli hücre), `add_rich_text` (tek satır tabanında karışık biçim ve ikon). `resize_canvas(reflow=true)` telefon genişliğinde yeniden çizer.
+- **Canlı Mantık:** `set_binding`, `set_interaction` içinde hesaplanan veri (`{"hp": "=max(hp - 10, 0)"}`), `when`, `timer:2`, `change:hp`. O an gizli olan bağlı öğeler de aktarılır. Çıktının canlı tutamadıkları `unsupported_bindings` / `unsupported_interactions` olarak döner.
+- **Birlikte Çalışma:** Studio'daki **Note** düğmesiyle bırakılan notlar (`get_notes`, `resolve_note`), referans görselle ölçüm (`compare_to`), web ve WPF çıktısını gerçekten çalıştıran `verify_export`, var olan sayfayı alan `import_html`.
 - **Şekiller ve Geometri:** Dikdörtgen (yuvarlak, squircle `smoothing`, kesik köşe, eğik), elips, çokgen, yıldız, çizgi (ok ucu, incelen/dalgalı fırça, kesikli), yay, kadran çizgileri, SVG path; kontur köşeleri (`miter`/`round`/`bevel`), tek kenar konturu (`stroke.sides`), `flip_x` / `flip_y`, `boolean_elements` (`pyclipper`), `path_ops` (`offset`, `outline_stroke`, `flatten`, `simplify`).
 - **142 Saf MIT Gömülü Vektör İkon (`add_icon`, `uiforge://icons`):** UI, navigasyon, medya, RPG, FPS, yarış, bilim kurgu ve mağaza kategorilerinde 24×24 düzenlenebilir vektör yolları; PBR materyal, kontur, glow, gradyan ve animasyon destekler.
 - **9 Parametrik AAA Çerçeve (`add_frame`):** `rpg_gold`, `royal_ornate`, `fantasy_parchment`, `scifi_hud`, `cyber_tech`, `glass_card`, `medieval_iron`, `luxury_minimal`, `cartoon_thick` (`preset="auto"` aktif stile göre seçer) ve güvenli içerik `inner_box` döndürür.
@@ -75,6 +80,8 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 | **Katman (4)** | `create_layer`, `update_layer`, `delete_layer`, `set_layer` |
 | **Çizim, Çerçeve, İkon, Kompozit & Layout (28)** | `add_rect`, `add_ellipse`, `add_line`, `add_polygon`, `add_path`, `add_arc`, `add_ticks`, `add_text`, `add_image`, `add_instance`, `add_svg`, `add_frame`, `add_icon`, `add_input`, `add_scroll`, `add_slider`, `add_toggle`, `add_dropdown`, `add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`, `add_stack`, `add_grid`, `add_split`, `import_screenshot` |
 | **Düzenleme ve Yerleşim (18)** | `update_element`, `delete_elements`, `duplicate_element`, `boolean_elements`, `path_ops`, `restyle`, `find_elements`, `vectorize_image`, `move_elements`, `reorder_element`, `align_elements`, `arrange_elements`, `scatter`, `copy_elements`, `set_pin`, `batch`, `undo`, `redo` |
+| **Yapı Taşları ve Veri Ekranları (7)** | `define`, `get_library`, `copy_library`, `add_rich_text`, `add_chart`, `add_table`, `transform_elements` |
+| **Karşılaştırma, Doğrulama ve Notlar (6)** | `compare_to`, `verify_export`, `import_html`, `add_note`, `get_notes`, `resolve_note` |
 | **Veri, Durum ve Dil (6)** | `set_binding`, `set_state`, `delete_state`, `generate_from_template`, `set_strings`, `get_strings` |
 | **Denetim, QA, Canlı Stüdyo & MCP App (7)** | `live_preview`, `open_studio`, `review_canvas`, `qa_screen`, `inspect_pixels`, `view_image`, `preview_nine_slice` |
 | **Animasyon (7)** | `create_animation`, `set_keyframes`, `delete_keyframes`, `get_animations`, `delete_animation`, `preview_animation`, `export_animation` |
@@ -86,7 +93,7 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 - **Uygulama içi SEP-1865 araçları (`visibility: ["app"]`):** `studio_app_state`, `studio_app_render`.
 - **MCP Kaynakları:** `uiforge://cheatsheet`, `uiforge://materials`, `uiforge://icons`, `uiforge://workspace`, `ui://uiforge/studio.html`, `uiforge://guide/{topic}`.
 - **MCP Prompt'ları:** `design_game_hud`, `design_rpg_panel`, `audit_and_polish`.
-- **Token Tasarrufu:** Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); `--toolset full|game|desktop|web|core` ile bağlam maliyeti %79'a kadar düşürülebilir.
+- **Token Tasarrufu:** Kompakt düşük token'lı MCP şemaları varsayılan olarak etkindir (~%58 daha hafif); `--toolset full|game|desktop|web|core` ile bağlam maliyeti %77'ye kadar düşürülebilir.
 
 ---
 
@@ -132,7 +139,7 @@ Doğrulama durumu ve sürüm ayrıntıları için [COMPATIBILITY.md](COMPATIBILI
 
 ## 8. Performans, GPU ve Güvenlik
 
-- **OpenCV C++ SIMD (varsayılan):** `distance_field` (`cv2.distanceTransform`, 512×512'de ~2.8 ms), Scharr normal gradyanları, `GaussianBlur`, morfoloji, `remap` cam kırılması ve 3B perspektif homografi yerel AVX2/NEON C++ ile çalışır.
+- **OpenCV C++ SIMD (varsayılan):** `distance_field` (`cv2.distanceTransform`, kenar 4 kat büyütülerek piksel altı doğrulukta, 512×512'de ~19 ms), Scharr normal gradyanları, `GaussianBlur`, morfoloji, `remap` cam kırılması ve 3B perspektif homografi yerel AVX2/NEON C++ ile çalışır.
 - **WebGPU WGSL (`[wgpu]` / `[amd]` / `[intel]` / `[apple]`):** `wgpu-py` üzerinden Vulkan / DirectX 12 / Metal için `@compute` shader ve Cook-Torrance PBR hızlandırma (`UIFORGE_MCP_GPU=wgpu`) — CPU ve CUDA ile doğrulanmış 3'lü shader & PBR denkliği.
 - **Fused CUDA 12 (`[nvidia]` / `[gpu]`):** CuPy ile 65.536 piksel üstü shader dolgularını tek bir CUDA C++ çekirdeğine derler (`UIFORGE_MCP_GPU=cuda`). `UIFORGE_MCP_GPU=cpu` veya `0` ile CPU'ya sabitlenebilir.
 - **HTTP, XSS ve Atomik İşlem Güvenliği:** `uiforge-mcp serve --transport http` otomatik olarak `--sandbox-exports` etkinleştirir ve yerel dışı (`0.0.0.0`) bağlamalarda büyük/küçük harf duyarsız `Bearer` doğrulamasıyla `--auth-token` (`UIFORGE_MCP_AUTH_TOKEN`) zorunlu kılar. Studio UI, `live_preview`, MCP App ve HTML çıktıları XSS kaçışı + `sandbox` iframe korumalıdır; tüm bileşik canvas işlemleri hata durumunda atomik geri alınır (`rollback`).
@@ -142,9 +149,12 @@ Doğrulama durumu ve sürüm ayrıntıları için [COMPATIBILITY.md](COMPATIBILI
 ## 9. Bilinen Sınırlar
 
 - Karakter portresi, illüstrasyon veya fotoğraf üretmez (difüzyon modeli değildir); bunları `add_image` ile eklersin.
-- `add_svg` metin, filtre, maske, `<use>` ve CSS sınıflarını içe almaz (`notes` ile bildirir).
+- `add_svg` filtre, maske ve CSS sınıflarını içe almaz (`notes` ile bildirir).
 - Bileşen (`instance`) iç içe en fazla 6 seviye olabilir.
 - Unreal Engine `.uasset` dosyaları ikili (binary) format olduğu için `export_screen(engine="unreal")` editörde çalıştırılan `WBP_<Ad>_build_umg.py` Python oluşturucusu üretir (Unreal Editor veya `UnrealEditor-Cmd.exe` ile gerçek `.uasset` oluşturur).
+- Unreal çıktısında canlı veri yoktur; ImGui yalnızca yazı, konum ve görünürlüğü canlı tutar. Hesaplama, koşul ve zamanlayıcı kuralları tam olarak web, React, Godot ve Unity UI Toolkit'te çalışır.
+- `verify_export` yalnızca web (Edge / Chrome) ve WPF (.NET SDK) çalıştırır; diğer motorlar kendi editöründe denenmelidir.
+- Kayıplı WebP / JPEG koyu renk geçişlerinde halka oluşturabilir; küçük web görselleri bu yüzden kayıpsız kaydedilir.
 - PSD çıktısında katman adı, opaklık, karışım modu, görünürlük ve clip korunur; efektler ve vektörler piksel katmanı olarak gömülür.
 - `backdrop_blur` ve `glass` aynı canvas içindeki alt katmanları kırar/bulanıklaştırır; gerçek 3B oyun sahnesi için oyun motorunda `BackgroundBlur` gerekir.
 - Web/SVG/PDF/Lottie çıktılarında shader, PBR materyal ve cam efektleri yüksek çözünürlüklü görsel olarak gömülür; düz şekiller, widget'lar ve metinler yerel vektör/HTML kalır.

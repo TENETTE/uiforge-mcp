@@ -266,7 +266,7 @@ html, body {
 
 /* Lists & Grids */
 .stack-list { display: flex; flex-direction: column; gap: 4px; }
-.list-item {
+.list-item { color: inherit;
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
   padding: 6px 8px; background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
   cursor: pointer; font-size: 12px;

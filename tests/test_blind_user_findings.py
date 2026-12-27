@@ -182,3 +182,14 @@ def test_verify_export_compares_narrow_and_tall_pages(size):
     s.create_canvas("n", *size, background="#101418")
     s.add_rect("n", 10, 20, 120, 60, fill="#22d3ee")
     assert json.loads(verify_export("n", "web")[1])["difference"] < 0.005
+
+
+def test_phone_title_keeps_its_side_and_long_cells_fit():
+    s.create_canvas("d", 1200, 500, background="#ffffff")
+    s.batch("d", [{"op": "add_text", "id": "h", "text": "A title of some width", "x": 32, "y": 40, "size": 24},
+                  {"op": "add_table", "id": "t", "x": 32, "y": 90, "width": 1100, "columns": ["Shop", "Revenue", "Cups", "Goal", "Manager"],
+                   "rows": [["Old Town", "$5,120", "548", "102%", "Jonas Weberling"], ["Park", "$3,053", "309", "88%", "Noah Berg"]]}])
+    tools_workflow.resize_canvas("d", 390, reflow=True)
+    r = s.store().renderer(s.store().get("d"))
+    assert r.element_box(el("d", "h"))[0] < 24
+    assert r.element_box(el("d", "t_r0c4"))[2] <= r.element_box(el("d", "t_bg"))[2] - 4

@@ -59,7 +59,7 @@ pip install "uiforge-mcp[nvidia]"   # CUDA 12 + WebGPU
 pip install "uiforge-mcp[wgpu]"     # AMD / Intel / Apple Metal
 pip install "uiforge-mcp[desktop]"  # pywebview native window
 
-# Compact low-token MCP schemas are built in by default (~58% smaller); optional focused toolsets cut up to 79%
+# Compact low-token MCP schemas are built in by default (~58% smaller); optional focused toolsets cut up to 77%
 uiforge-mcp mcp --toolset game   # full (default) | game | desktop | web | core
 ```
 
@@ -98,8 +98,26 @@ Canvases made before this split stay in `~/UIForge`; `duplicate_canvas("shared:<
 
 - **Deterministic Vector + Cook-Torrance GGX PBR:** 39 built-in materials with CPU, CUDA, and WebGPU WGSL parity, custom `.hdr`/`.exr` IBL, live PBR parameter tuning & custom material saving, HarfBuzz BiDi/Indic typography, and 3D curved visor perspective.
 - **Built-in Production Studio UI:** 3 instant starter templates, 8-point resize handles, magnetic snap guides, `Shift+Click` multi-select, inline text edit, `Ctrl+K` Command Palette, Dark/Light themes, Color-Blindness & Pseudo-Loc simulator, Multi-Device Matrix, CSS/Tailwind/shadcn token import, and WCAG contrast audit.
-- **Your Own Building Blocks:** `batch` has variables, loops, conditions and relative sizes; `define` turns any drawing into a component, frame, style or icon that works like a built-in one. Presets are starting points, not limits.
+- **Your Own Building Blocks:** `batch` has variables, loops, conditions, relative sizes and `sin` / `cos`; `define` turns any drawing into a component, frame, style or icon that works like a built-in one, and `explain=true` opens built-in parts. Presets are starting points, not limits, and a misspelled argument is reported with the right name.
+- **Data Screens:** `add_chart` (line, area, bar, donut, spark), `add_table` and `add_rich_text` compute axes, columns and line breaks from real content; `resize_canvas(reflow=true)` draws them again for a phone.
+- **Live Logic in the Export:** bindings, computed `set_data`, conditions, timers and change triggers; every export names what it cannot keep live (`unsupported_bindings`, `unsupported_interactions`).
+- **Made to Be Checked:** `verify_export` really runs web and WPF exports and measures the difference, `compare_to` measures against a reference picture, `review_canvas` audits contrast and layout, and people pin notes in the Studio that the AI reads with `get_notes`.
 - **121 Core Operations + 142 MIT Vector Icons + 9 AAA Frames:** Native `input`, `scroll`, `slider`, `toggle`, and `dropdown` widgets, Game UI composites (`add_button`, `add_progress_bar`, `add_gauge`, `add_slot`, `add_tabs`, `add_stat_card`), zero-math Flex/Grid/Split layout (`add_stack`, `add_grid`, `add_split`), atomic rollback & 1-step undo, one-call `qa_screen`, multi-screen `export_project`, `import_screenshot` v2, and pixel `visual_diff`.
+
+<img src="examples/dashboard.png" alt="Dashboard drawn with add_chart, add_table and a custom theme" width="100%" />
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="examples/dashboard_phone.png" alt="The same dashboard re-flowed for a phone" width="100%" /><br />
+      <strong>One call: <code>resize_canvas(390, reflow=true)</code></strong>
+    </td>
+    <td width="67%" valign="top">
+      <img src="examples/skill_wheel.png" alt="Skill wheel drawn with loops, sin / cos and an own component" width="100%" /><br />
+      <strong>No preset: loops, <code>sin</code> / <code>cos</code> and an own component (<a href="examples/demo_open_design.py">source</a>)</strong>
+    </td>
+  </tr>
+</table>
 
 <table>
   <tr>
@@ -134,7 +152,7 @@ Canvases made before this split stay in `~/UIForge`; `duplicate_canvas("shared:<
 | --- | --- |
 | **Game Engines** | **Unreal Engine 5.5–5.8** (UMG Python `WidgetBlueprint` builder), **Unity 6** (UI Toolkit + uGUI C# + `UiScreenRouter.cs`), **Godot 4** (`.tscn` with auto-attached `_controller.gd` + `UIManager.gd` + `.tres`), **Roblox** (`ScreenGui .client.luau`) |
 | **Desktop Apps** | **C# .NET** (`WPF` XAML + ViewModel, `Avalonia`, `WinUI 3`), **C++** (`Qt 6 QML`, self-contained `Dear ImGui` C++17) |
-| **Web & Tokens** | **React 19 TSX / Tailwind v4** (runnable Vite starter), **HTML5/CSS3** & single-file HTML (auto-WebP PBR + live bindings + shared state + Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn import |
+| **Web & Tokens** | **React 19 TSX / Tailwind v4** (runnable Vite starter), **HTML5/CSS3** & single-file HTML (phone layout with `layout="responsive"`, live bindings, shared state, Gamepad API), W3C DTCG, `DESIGN.md`, CSS `:root` / Tailwind v4 `@theme` / shadcn import |
 | **Assets & PBR Maps** | Albedo / Tangent Normal (OpenGL & DirectX) / Roughness / Metallic / AO / Height / ORM, PNG, editable SVG, PackBits PSD, PDF, sprite atlases, BMFont |
 | **Motion & Video** | **dotLottie v2** (`.lottie` + interactive State Machine), Lottie JSON, H.264 MP4 / VP9 WebM, GIF, APNG, WebP, sprite sheets |
 
@@ -146,13 +164,13 @@ Measured locally on **Windows 11, Python 3.12, NVIDIA GeForce RTX 4060 Ti** (`UI
 
 | Workload | CPU (OpenCV SIMD) | WebGPU (`wgpu` Vulkan) | Hybrid `auto` (CUDA + WebGPU) |
 | --- | ---: | ---: | ---: |
-| `512×512` exact Euclidean SDF (`distance_field`) | **2.69 ms** | 2.69 ms *(CPU SIMD)* | 2.69 ms *(CPU SIMD)* |
-| `512×512` procedural shader (`fbm` + `ridged` + `voronoi`) | 143.9 ms | **4.16 ms** (35×) | **1.13 ms** (127× CUDA) |
-| `512×512` Cook-Torrance GGX PBR + Studio IBL | 283.5 ms | **38.1 ms** (7.4×) | **37.3 ms** (7.6×) |
-| 18 Cook-Torrance PBR cards (`1200×800`, cold / cached) | 531 ms / **7.8 ms** | 527 ms / **7.6 ms** | 572 ms / **7.5 ms** |
+| `512×512` sub-pixel edge distance (`distance_field`) | 19.8 ms | 18.9 ms *(CPU SIMD)* | 19.4 ms *(CPU SIMD)* |
+| `512×512` procedural shader (`fbm` + `ridged` + `voronoi`) | 172 ms | **6.6 ms** (26×) | **1.0 ms** (170× CUDA) |
+| `512×512` Cook-Torrance GGX PBR + Studio IBL | 232 ms | **62 ms** (3.7×) | **60 ms** (3.9×) |
+| 18 Cook-Torrance PBR cards (`1200×800`, cold / cached) | 711 ms / **9.8 ms** | 691 ms / **8.2 ms** | 652 ms / **8.5 ms** |
 | 21-frame `1280×720` HUD sprite sheet | 4.23 s | 4.06 s | **2.95 s** (1.4×) |
 
-<sub>Hardware GPU benchmarks measured on NVIDIA RTX 4060 Ti. AMD, Intel, and Apple Silicon (Metal) target portable WGSL via `wgpu-py` — see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).</sub>
+<sub>Hardware GPU benchmarks measured on NVIDIA RTX 4060 Ti; the sprite sheet row is from an earlier build. AMD, Intel, and Apple Silicon (Metal) target portable WGSL via `wgpu-py` — see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).</sub>
 
 ---
 

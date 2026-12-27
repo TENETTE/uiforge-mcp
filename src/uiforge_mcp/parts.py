@@ -240,12 +240,28 @@ def table(st, args: dict, base: str, style_preset: str) -> list[dict]:
     text, muted = _tok(tc, "text", "#f8fafc"), _tok(tc, "muted", "#94a3b8")
     font = _theme_font(st.theme if _skin(st.theme, "body") else None, "body", style_preset)
     common = {"group": args.get("group") or base, "layer": args.get("layer")}
-    fixed = sum(float(c["width"]) for c in cols if c.get("width"))
-    free = [c for c in cols if not c.get("width")]
-    share = max(40.0, (w - fixed) / len(free)) if free else 0.0
+    room = w - sum(float(c["width"]) for c in cols if c.get("width"))
+    free = [i for i, c in enumerate(cols) if not c.get("width")]
+    share = max(40.0, room / len(free)) if free else 0.0
+
+    def need(i: int) -> float:
+        texts = [str(cols[i].get("title") or "")]
+        for row in rows:
+            cells = [row.get(cols[i].get("key") or cols[i].get("title"), "")] if isinstance(row, dict) else list(row)[i:i + 1]
+            texts += [str(v.get("text", "") if isinstance(v, dict) else v) for v in cells]
+        return max(_measure(st, {"text": t or " ", "size": 14, "weight": 600 if i == 0 else 400, "font": font}).lines[0][1] / 4.0
+                   for t in texts) + pad * 2
+
+    pad = 14.0 if share >= 90 else 8.0
+    widths = {i: share for i in free}
+    wants = {i: need(i) for i in free}
+    if free and max(wants.values()) > share:  # equal columns would squeeze a long one: give each what its texts need
+        total = sum(wants.values())
+        spare = max(0.0, room - total) / len(free)
+        widths = {i: want * min(1.0, room / total) + spare for i, want in wants.items()}
     edges = [x]
-    for c in cols:
-        edges.append(edges[-1] + float(c.get("width") or share))
+    for i, c in enumerate(cols):
+        edges.append(edges[-1] + float(c.get("width") or widths[i]))
     h = head + rh * len(rows)
     out = [{"type": "rect", "id": f"{base}_bg", **common, "x": x, "y": y, "width": w, "height": h,
             "radius": (st.theme.get("numbers") or {}).get("radius-md", 10),
@@ -267,13 +283,12 @@ def table(st, args: dict, base: str, style_preset: str) -> list[dict]:
         own = value if isinstance(value, dict) else {}
         value = own.get("text", "") if own else value
         align = c.get("align") or ("right" if numeric[i] else "left")
-        pad = 14.0
         tx = {"left": edges[i] + pad, "right": edges[i + 1] - pad, "center": (edges[i] + edges[i + 1]) / 2}[align]
         out.append({"type": "text", "id": name, **common, "text": _short(value) if number and abs(value) >= 1e6 else str(value),
                     "x": round(tx, 2), "y": round(cy, 2), "anchor": {"left": "middle-left", "right": "middle-right", "center": "center"}[align],
                     "size": 12 if header else 14, "weight": own.get("weight") or (600 if header or i == 0 else 400), "font": font,
                     "color": own.get("color") or (muted if header else text),
-                    "fit_width": edges[i + 1] - edges[i] - pad * 2, "min_size": 10, "fit_group": f"{base}_{'head' if header else 'cells'}", **({"features": ["tnum"]} if numeric[i] and not header else {})})
+                    "fit_width": edges[i + 1] - edges[i] - pad * 2, "min_size": 8, "fit_group": f"{base}_{'head' if header else 'cells'}", **({"features": ["tnum"]} if numeric[i] and not header else {})})
 
     for i, c in enumerate(cols):
         cell(f"{base}_h{i}", c.get("title") or "", i, y + head / 2, True)
