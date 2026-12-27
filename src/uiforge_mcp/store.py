@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -28,13 +30,84 @@ MAX_VERSIONS = 30
 
 
 def default_workspace() -> Path:
+    """UIFORGE_MCP_DIR, else the project's own .uiforge/, else one private folder per project."""
     env = os.environ.get("UIFORGE_MCP_DIR")
     if env:
         return Path(env).expanduser()
-    local = Path.cwd() / ".uiforge"
+    root = project_root()
+    if root is None:
+        return shared_workspace()
+    local = root / ".uiforge"
     if local.is_dir():
         return local
+    key = hashlib.sha1(os.path.normcase(str(root)).encode("utf-8")).hexdigest()[:8]
+    return named_workspace(f"{root.name}-{key}")
+
+
+def shared_workspace() -> Path:
+    """Workspace of sessions that belong to no project folder (chat apps start servers in a system folder)."""
     return Path.home() / "UIForge"
+
+
+def named_workspace(name: str) -> Path:
+    return shared_workspace() / "workspaces" / slugify(name, "project")
+
+
+def project_root() -> Path | None:
+    """The project this process was started in, or None for home, system and application folders."""
+    cwd = Path.cwd().resolve()
+    if (cwd / ".uiforge").is_dir():
+        return cwd
+    home = Path.home().resolve()
+    apps = [os.environ.get(k) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")]
+    if os.environ.get("LOCALAPPDATA"):
+        apps.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs"))
+    if home.is_relative_to(cwd) or cwd == Path(cwd.anchor) or any(
+            a and cwd.is_relative_to(Path(a).resolve()) for a in apps):
+        return None
+    for folder in (cwd, *cwd.parents):
+        if home.is_relative_to(folder):
+            break
+        git = folder / ".git"
+        if (folder / ".uiforge").is_dir() or git.is_dir():
+            return folder
+        if git.is_file():
+            # A linked git worktree shares its main checkout's workspace.
+            m = re.match(r"gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/]", git.read_text(encoding="utf-8", errors="replace"))
+            if m and Path(m[1]).is_dir():
+                return Path(m[1]).resolve()
+    return cwd
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path, timeout: float = 120.0):
+    """Exclusive lock between processes. The OS drops it when its holder exits, so a crash never leaves it held."""
+    with open(path, "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            def flip(lock: bool) -> None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK if lock else msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def flip(lock: bool) -> None:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if lock else fcntl.LOCK_UN)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                flip(True)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"workspace {path.parent} is still in use by another UIForge session "
+                                       f"after {timeout:g} s - call again when it is done") from None
+                time.sleep(0.01)
+        try:
+            yield
+        finally:
+            flip(False)
 
 
 def slugify(name: str, fallback: str = "canvas") -> str:
@@ -52,19 +125,37 @@ class Store:
         if persist:
             for d in (self.projects_dir, self.exports_dir, self.fonts_dir):
                 d.mkdir(parents=True, exist_ok=True)
-        self.fonts = FontLibrary(self.fonts_dir if persist else None)
+        private = self.workspace.parent == shared_workspace() / "workspaces"
+        self.fonts = FontLibrary(self.fonts_dir if persist else None,
+                                 shared_workspace() / "fonts" if private else None)
         self.canvases: dict[str, dict] = {}
         self.theme: dict[str, dict] = {"colors": {}, "styles": {}}
         self.strings: dict = {"default": None, "tables": {}}
         self._undo: dict[str, list[dict]] = {}
         self._redo: dict[str, list[dict]] = {}
-        self._version_mem: dict[str, dict] = {}
+        self._version_mem: dict[str, tuple[int, dict]] = {}
         self._lock = threading.RLock()
+        self._in_transaction = False
         self._disk_stamps: dict[str, tuple[int, int]] = {}
         self.rev: int = 0
         self._listeners: list = []
         if persist:
             self._load()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """Run one operation on fresh state while no other thread or process can edit this workspace."""
+        with self._lock:
+            if not self.persist or self._in_transaction:
+                yield
+                return
+            with _file_lock(self.workspace / ".lock"):
+                self._in_transaction = True
+                try:
+                    self.sync_from_disk()
+                    yield
+                finally:
+                    self._in_transaction = False
 
     def on_change(self, fn) -> None:
         """Register a callback invoked as fn(canvas_id | None) whenever the store changes."""
@@ -142,6 +233,9 @@ class Store:
                             canvas = json.loads(path.read_text(encoding="utf-8"))
                             if isinstance(canvas, dict) and {"id", "width", "height", "elements"} <= set(canvas):
                                 self.canvases[canvas["id"]] = canvas
+                                # Our snapshots predate the other session's edit: undoing to one would erase it.
+                                self._undo.pop(canvas["id"], None)
+                                self._redo.pop(canvas["id"], None)
                                 seen_ids.add(canvas["id"])
                                 self._disk_stamps[str(path)] = pf
                                 changed = True
@@ -152,6 +246,8 @@ class Store:
                     p = self.projects_dir / f"{existing_id}.json"
                     if str(p) in self._disk_stamps and existing_id not in seen_ids and not p.is_file():
                         self.canvases.pop(existing_id, None)
+                        self._undo.pop(existing_id, None)
+                        self._redo.pop(existing_id, None)
                         self._disk_stamps.pop(str(p), None)
                         changed = True
         if changed:
@@ -244,7 +340,50 @@ class Store:
         if slug in self.canvases:
             return self.canvases[slug]
         known = ", ".join(sorted(self.canvases)) or "(none yet - call create_canvas)"
-        raise ValueError(f"Canvas '{canvas_id}' not found. Existing canvases: {known}")
+        hint = ""
+        if slug in self.shared_canvas_ids():
+            hint = (f". It exists in the shared workspace: copy it here with "
+                    f"duplicate_canvas('shared:{slug}', '{slug}')")
+        raise ValueError(f"Canvas '{canvas_id}' not found. Existing canvases: {known}{hint}")
+
+    def shared_canvas_ids(self) -> list[str]:
+        """Canvases of the shared workspace that a private project workspace can copy from."""
+        shared = shared_workspace()
+        if self.workspace.parent != shared / "workspaces":
+            return []
+        return sorted(p.stem for p in (shared / "projects").glob("*.json"))
+
+    def copy_from_shared(self, canvas_id: str, new_name: str) -> dict:
+        """Copy a shared-workspace canvas, the canvases it places and the theme entries this project lacks."""
+        if slugify(canvas_id) not in self.shared_canvas_ids():
+            raise ValueError(f"no canvas '{canvas_id}' in the shared workspace. "
+                             f"Available: {', '.join(self.shared_canvas_ids()) or '(none)'}")
+        src = Store(shared_workspace())
+        with self._lock:
+            if slugify(new_name) in self.canvases:
+                raise ValueError(f"Canvas '{slugify(new_name)}' already exists")
+            if not self.theme.get("colors") and not self.theme.get("styles"):
+                self.theme = copy.deepcopy(src.theme)
+            else:
+                for section, theirs in src.theme.items():
+                    if section in ("colors", "styles", "numbers", "materials"):
+                        self.theme[section] = {**theirs, **self.theme.get(section, {})}
+            self.save_theme()
+            for lang, table in src.strings["tables"].items():
+                self.set_strings(lang, {**table, **self.strings["tables"].get(lang, {})}, False, False)
+            canvas = src.get(canvas_id)
+            queue = [canvas]
+            while queue:
+                for el in queue.pop()["elements"]:
+                    if el["type"] != "instance":
+                        continue
+                    for ref in (el.get("source"), *(el.get("slots") or {}).values()):
+                        cid = slugify(str(ref)) if ref else None
+                        if cid in src.canvases and cid not in self.canvases:
+                            self.canvases[cid] = copy.deepcopy(src.canvases[cid])
+                            self.save_canvas(self.canvases[cid])
+                            queue.append(src.canvases[cid])
+            return self.duplicate_canvas(canvas, new_name)
 
     def create_canvas(self, name: str, width: int, height: int, background: Any = None) -> dict:
         with self._lock:
@@ -287,17 +426,19 @@ class Store:
 
 
     def _versions(self, cid: str) -> dict:
-        mem = self._version_mem
-        if cid not in mem:
-            mem[cid] = {}
-            folder = self.projects_dir / "versions" / cid
-            if self.persist and folder.is_dir():
-                for path in sorted(folder.glob("*.json")):
-                    try:
-                        mem[cid][path.stem] = json.loads(path.read_text(encoding="utf-8"))
-                    except Exception:
-                        continue
-        return mem[cid]
+        """Saved versions, reread whenever any session added or removed one."""
+        folder = self.projects_dir / "versions" / cid
+        stamp = folder.stat().st_mtime_ns if self.persist and folder.is_dir() else 0
+        cached = self._version_mem.get(cid)
+        if cached is None or (self.persist and cached[0] != stamp):
+            found: dict = {}
+            for path in sorted(folder.glob("*.json")) if stamp else ():
+                try:
+                    found[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    _log.warning("Could not read version %s: %s", path, exc)
+            cached = self._version_mem[cid] = (stamp, found)
+        return cached[1]
 
     def save_version(self, canvas: dict, name: str | None, note: str | None) -> dict:
         with self._lock:

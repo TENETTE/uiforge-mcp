@@ -73,7 +73,18 @@ uiforge-mcp mcp --toolset game   # full (default) | game | desktop | web | core
 
 ## Three Modes
 
-All three modes share the **exact same MCP-independent core engine** (`core.py` + `store.py`) and read/write the same `.uiforge/` (or `~/UIForge`) workspace with atomic JSON sync (`mkstemp` + `fsync` + `os.replace`).
+All three modes share the **exact same MCP-independent core engine** (`core.py` + `store.py`) and read/write the same project workspace with atomic JSON sync (`mkstemp` + `fsync` + `os.replace`).
+
+**Parallel projects never mix.** Every project folder gets its own canvases, theme, strings and exports, and several sessions on one project take turns through a lock, so no edit is lost:
+
+| Server started in | Workspace |
+| --- | --- |
+| `UIFORGE_MCP_DIR` / `--workspace` set | exactly that folder |
+| A project with a `.uiforge/` folder | `<project>/.uiforge` (commit it with your repo) |
+| Any other project folder (Git worktrees share their main checkout) | `~/UIForge/workspaces/<project>-<id>` |
+| No project (chat apps, remote HTTP) | `~/UIForge`, or `~/UIForge/workspaces/<name>` per call with the tools' `project` argument |
+
+Canvases made before this split stay in `~/UIForge`; `duplicate_canvas("shared:<id>", "<id>")` copies one into the current project.
 
 | Mode | Command | What It Does | Requires MCP? |
 | --- | --- | --- | :---: |

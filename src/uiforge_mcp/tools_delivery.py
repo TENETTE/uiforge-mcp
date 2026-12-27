@@ -26,7 +26,7 @@ from .store import slugify
 __all__ = ["preview_nine_slice", "export_spec", "export_theme", "set_link", "set_interaction", "set_binding",
            "live_preview", "export_prototype", "export_screen", "export_project"]
 
-_STUDIO = None
+_STUDIOS: dict = {}  # one live preview per project store
 
 _TRIGGERS = ("load", "hover", "leave", "press", "release", "click")
 _ACTIONS = ("play", "stop", "set_state", "clear_state", "toggle_state", "navigate", "overlay", "back", "url",
@@ -698,26 +698,25 @@ def live_preview(action: str = "start", canvas: str | None = None, port: int = 0
     toggle element IDs, safe-area guides, backdrops and inspect cursor coordinates in real time.
     action: "start" (opens local HTTP server and returns its URL), "status" or "stop".
     port: 0 picks a free port automatically (e.g. http://127.0.0.1:54321), or pass e.g. 8765."""
-    global _STUDIO
     from .live import LiveStudio
     act = str(action or "start").strip().lower()
     if act not in ("start", "status", "stop"):
         raise ValueError("action must be 'start', 'status' or 'stop'")
-    cid = store().get(canvas)["id"] if canvas else None
+    st = store()
+    cid = st.get(canvas)["id"] if canvas else None
+    studio = _STUDIOS.get(st.workspace)
     if act == "status":
-        if _STUDIO is None or not _STUDIO.running:
+        if studio is None or not studio.running:
             return {"running": False}
-        return {"running": True, "url": _STUDIO.url, "active": _STUDIO._last_canvas}
+        return {"running": True, "url": studio.url, "active": studio._last_canvas}
     if act == "stop":
-        if _STUDIO is None:
-            return {"running": False}
-        return _STUDIO.stop()
+        return studio.stop() if studio else {"running": False}
     p = int(port or 0)
     if p != 0 and not (1024 <= p <= 65535):
         raise ValueError("port must be 0 (auto) or between 1024 and 65535")
-    if _STUDIO is None or (not _STUDIO.running and p != _STUDIO.port):
-        _STUDIO = LiveStudio(store, port=p)
-    return _STUDIO.start(cid)
+    if studio is None or (not studio.running and p != studio.port):
+        studio = _STUDIOS[st.workspace] = LiveStudio(lambda: st, port=p)
+    return studio.start(cid)
 
 
 def _data_uri(img: PILImage.Image) -> str:

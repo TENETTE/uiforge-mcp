@@ -162,8 +162,9 @@ input[type=range]{width:100%;accent-color:var(--acc)}
     }
   }
 
+  let project = null;
   async function callTool(name, args) {
-    const res = await rpc('tools/call', {name, arguments: args || {}});
+    const res = await rpc('tools/call', {name, arguments: Object.assign(project ? {project} : {}, args)});
     if (res && res.structuredContent) return res.structuredContent;
     if (res && Array.isArray(res.content)) {
       for (const block of res.content) {
@@ -395,6 +396,9 @@ input[type=range]{width:100%;accent-color:var(--acc)}
       applyHostContext(m.params);
     } else if (m.method === 'ui/notifications/tool-result') {
       const res = m.params || {};
+      for (const block of res.content || []) {
+        try { project = JSON.parse(block.text).project || project; } catch (_) {}
+      }
       if (res.structuredContent) applyState(res.structuredContent);
       else refreshState(cid.value || undefined);
     }

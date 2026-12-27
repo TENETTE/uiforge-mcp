@@ -193,7 +193,6 @@ def invoke_operation(name: str, args: dict[str, Any] | None = None, source: str 
     from . import server as srv
 
     st = srv.store()
-    st.sync_from_disk()
     entry = srv._ALL_TOOLS.get(name)
     if entry is None:
         err = f"Unknown operation '{name}'"
@@ -204,7 +203,8 @@ def invoke_operation(name: str, args: dict[str, Any] | None = None, source: str 
     canvas_hint = call_args.get("canvas") if isinstance(call_args.get("canvas"), str) else None
     t0 = time.perf_counter()
     try:
-        raw = entry["fn"](**call_args)
+        with st.transaction():
+            raw = entry["fn"](**call_args)
         dur = (time.perf_counter() - t0) * 1000.0
         result = _normalize_result(raw)
         if not canvas_hint and isinstance(result, dict):

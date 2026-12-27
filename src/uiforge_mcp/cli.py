@@ -412,7 +412,7 @@ def _apply_workspace_env(workspace: str | None) -> None:
         return
     os.environ["UIFORGE_MCP_DIR"] = workspace
     from . import server as srv
-    cur = getattr(srv, "_STORE", None)
+    cur = srv._store
     if cur is not None and Path(cur.workspace).resolve() != Path(workspace).expanduser().resolve():
         srv.set_store(None)
 
@@ -534,7 +534,7 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
     p_ui.add_argument("--port", type=int, default=8766)
     p_ui.add_argument("--app", action="store_true", help="Open as a frameless desktop window (pywebview or Edge/Chrome --app).")
     p_ui.add_argument("--no-browser", action="store_true", help="Start the UI server without opening a browser tab.")
-    p_ui.add_argument("--workspace", default=None, help="Explicit workspace directory (defaults to .uiforge/ or ~/UIForge).")
+    p_ui.add_argument("--workspace", default=None, help="Explicit workspace directory (defaults to this project's own workspace).")
 
     p_mcp = sub.add_parser("mcp", help="MCP Mode: run the MCP server only (stdio or Streamable HTTP, no UI).")
     _add_mcp_args(p_mcp)
@@ -616,10 +616,12 @@ def cli_main(argv: list[str] | None = None, default_mode: str = "mcp") -> None:
         rep = doctor_report()
         try:
             from .server import MCP_AVAILABLE, tool_stats
+            from .store import default_workspace
             rep["version"] = __version__
             rep["modes_available"] = ["ui", "mcp", "combined"] if MCP_AVAILABLE else ["ui"]
             rep["mcp_sdk_available"] = MCP_AVAILABLE
             rep["mcp_tools"] = tool_stats()
+            rep["workspace"] = str(default_workspace())
         except Exception:
             pass
         print(json.dumps(rep, indent=2, ensure_ascii=False))

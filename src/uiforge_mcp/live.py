@@ -11,6 +11,9 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
+import socket
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -281,13 +284,52 @@ refreshList();
 """
 
 
-class _QuietLiveHTTPServer(ThreadingHTTPServer):
+class LocalHTTPServer(ThreadingHTTPServer):
+    """HTTP server that owns its port: SO_REUSEADDR on Windows would let two projects listen on the same one."""
+
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    @classmethod
+    def open(cls, host: str, port: int, handler) -> LocalHTTPServer:
+        """Listen on ``port``, or on a free one when another project's studio already has it."""
+        try:
+            return cls((host, port), handler)
+        except OSError:
+            if port == 0:
+                raise
+            return cls((host, 0), handler)
+
     def handle_error(self, request, client_address) -> None:
-        import sys
         exc = sys.exc_info()[1]
         if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
             return
         super().handle_error(request, client_address)
+
+
+class LocalHandler(BaseHTTPRequestHandler):
+    """Rejects requests that other websites open in the user's browser (CSRF and DNS rebinding)."""
+
+    def log_message(self, fmt, *args) -> None:
+        return
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        name = urlparse(f"//{host}").hostname
+        loopback = ("127.0.0.1", "localhost", "::1")
+        bound = self.server.server_address[0]
+        if (bound in loopback and name not in loopback) or (origin is not None and urlparse(origin).netloc != host):
+            self.send_error(403, "Cross-origin request refused")
+            return False
+        return True
 
 
 class LiveStudio:
@@ -298,7 +340,7 @@ class LiveStudio:
         self._cond = threading.Condition()
         self._seq = 0
         self._last_canvas: str | None = None
-        self._server: ThreadingHTTPServer | None = None
+        self._server: LocalHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port = int(port)
 
@@ -327,10 +369,7 @@ class LiveStudio:
             return {"running": True, "url": self.url, "active": self._last_canvas}
         studio = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt, *args):
-                return
-
+        class Handler(LocalHandler):
             def _send(self, code: int, ctype: str, body: bytes) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
@@ -438,8 +477,7 @@ class LiveStudio:
                 self.send_response(404)
                 self.end_headers()
 
-        srv = _QuietLiveHTTPServer(("127.0.0.1", self.port), Handler)
-        srv.daemon_threads = True
+        srv = LocalHTTPServer.open("127.0.0.1", self.port, Handler)
         self.port = srv.server_address[1]
         self._server = srv
         self._thread = threading.Thread(target=srv.serve_forever, daemon=True, name="uiforge-live")

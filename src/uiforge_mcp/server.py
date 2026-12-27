@@ -6,8 +6,8 @@ text and effects the model asks for. Run with ``python -m uiforge_mcp``.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
+import contextvars
 import copy
 import functools
 import inspect
@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -25,17 +26,18 @@ from . import __version__
 
 MCP_AVAILABLE = True
 try:
-    from mcp.server.mcpserver import Image, MCPServer as _Server
+    from mcp.server.mcpserver import Context, Image, MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:
     try:
-        from mcp.server.fastmcp import FastMCP as _Server, Image
+        from mcp.server.fastmcp import Context, FastMCP as _Server, Image
         try:
             from mcp.server.fastmcp.exceptions import ToolError
         except ImportError:
             ToolError = RuntimeError
     except ImportError:
         MCP_AVAILABLE = False
+        Context = None
 
         class ToolError(RuntimeError):
             """Fallback ToolError used in Human Mode when the optional `mcp` SDK is not installed."""
@@ -89,7 +91,7 @@ from . import export as ex
 from . import psd as psd_mod
 from . import engines
 from .render import TextLayout, backdrop, composite as _composite, resolve_style
-from .store import Store, slugify
+from .store import Store, named_workspace, project_root, slugify
 
 INSTRUCTIONS = """\
 Draw game and app UI (panels, buttons, bars, icons, HUDs, whole screens) as layered vector elements on
@@ -114,6 +116,10 @@ brushed, clouds), image, "shader" formula, or a list of fills stacked bottom to 
 Style keys: material (39 Cook-Torrance PBR presets), pbr (metallic, roughness, clearcoat, ior,
 anisotropy, sss, studio, env_map, shine), fill, stroke, shadow, glow, inner_shadow, inner_glow, bevel,
 light, glass, blur, backdrop_blur, mask, adjust, opacity, blend, noise, texture.
+
+Projects: canvases, theme, strings and exports belong to the project folder this server was started in, so
+parallel projects never mix. If the tools list a `project` argument, the server serves several projects at once:
+pass the same short project name on every call.
 
 Full reference: read MCP resource uiforge://cheatsheet (single-call summary of all signatures & layout rules)
 or call guide(topic) before using an unfamiliar feature.
@@ -265,30 +271,55 @@ def _enforce_export_sandbox(path: Path, st: Store) -> Path:
 
 
 def report_progress(progress: float, total: float | None = None, message: str | None = None) -> None:
-    """Best-effort MCP 2.x progress notification for long-running sync tools (safe no-op outside MCP)."""
+    """Send an MCP progress notification from a tool's worker thread (no-op outside MCP)."""
+    ctx = _mcp_context.get()
+    if ctx is None:
+        return
+    import anyio.from_thread
     try:
-        from mcp.server.lowlevel.server import request_ctx
-        ctx = request_ctx.get()
-        meta = getattr(ctx, "meta", None)
-        token = getattr(meta, "progressToken", None) if meta is not None else None
-        if token is None:
-            return
-        coro = ctx.session.send_progress_notification(
-            progress_token=token,
-            progress=float(progress),
-            total=float(total) if total is not None else None,
-            message=message,
-        )
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(coro)
-        except RuntimeError:
-            try:
-                coro.close()
-            except Exception:
-                pass
-    except Exception:
+        anyio.from_thread.run(ctx.report_progress, float(progress), None if total is None else float(total), message)
+    except RuntimeError:  # SDK 1.x runs tools on the event loop itself, which cannot wait for a send
         pass
+
+
+def _with_param(call, wrapper, name: str, annotation: Any, default: Any):
+    """Give ``call`` the signature of ``wrapper`` plus one keyword-only parameter, as the MCP SDK reads it."""
+    sig = inspect.signature(wrapper, eval_str=True)
+    extra = inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=annotation)
+    call.__signature__ = sig.replace(parameters=[*sig.parameters.values(), extra])
+    call.__annotations__ = {**wrapper.__annotations__, name: annotation}
+    return call
+
+
+def _with_progress(wrapper):
+    """Hand the SDK's request context to report_progress()."""
+    @functools.wraps(wrapper)
+    def reporting(*args, ctx=None, **kwargs):
+        token = _mcp_context.set(ctx)
+        try:
+            return wrapper(*args, **kwargs)
+        finally:
+            _mcp_context.reset(token)
+
+    return _with_param(reporting, wrapper, "ctx", Context, None)
+
+
+def _needs_project_arg() -> bool:
+    """One server without a project folder (chat apps, remote HTTP) may be asked to work on several projects."""
+    return not os.environ.get("UIFORGE_MCP_DIR") and project_root() is None
+
+
+def _with_project_arg(wrapper):
+    """Add an optional ``project`` argument that gives each named project its own workspace."""
+    @functools.wraps(wrapper)
+    def scoped(*args, project: str | None = None, **kwargs):
+        token = _project.set(slugify(project, "") or None if project else None)
+        try:
+            return wrapper(*args, **kwargs)
+        finally:
+            _project.reset(token)
+
+    return _with_param(scoped, wrapper, "project", str | None, None)
 
 
 def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = True) -> None:
@@ -299,6 +330,10 @@ def _register_tool_on_mcp(name: str, entry: dict[str, Any], compact: bool = True
         else:
             tm._tools.pop(name, None)
     wrapper = entry["wrapper"]
+    if _needs_project_arg():
+        wrapper = _with_project_arg(wrapper)
+    if Context is not None and name == "export_animation":  # the only tool that reports progress
+        wrapper = _with_progress(wrapper)
     desc = _compact_doc(entry["doc"]) if compact else entry["doc"]
     kwargs: dict[str, Any] = {}
     if entry.get("annotations") is not None:
@@ -396,9 +431,8 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
                 args[0] if (_first_is_canvas and args and isinstance(args[0], str)) else None
             )
             try:
-                if _store is not None:
-                    _store.sync_from_disk()
-                result = func(*args, **kwargs)
+                with contextlib.nullcontext() if func.__name__ == "guide" else store().transaction():
+                    result = func(*args, **kwargs)
             except ToolError as exc:
                 activity_log.record(func.__name__, source="mcp", status="error",
                                     duration_ms=(_time.perf_counter() - t0) * 1000.0,
@@ -415,6 +449,11 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
                                     duration_ms=(_time.perf_counter() - t0) * 1000.0,
                                     detail=str(exc), canvas=canvas_hint)
                 raise ToolError(f"{func.__name__}: missing key {exc}. Add it to the argument and call again.") from exc
+            except TimeoutError as exc:
+                activity_log.record(func.__name__, source="mcp", status="error",
+                                    duration_ms=(_time.perf_counter() - t0) * 1000.0,
+                                    detail=str(exc), canvas=canvas_hint)
+                raise ToolError(f"{func.__name__}: {exc}") from exc
             except (ValueError, TypeError, OSError) as exc:
                 activity_log.record(func.__name__, source="mcp", status="error",
                                     duration_ms=(_time.perf_counter() - t0) * 1000.0,
@@ -460,13 +499,24 @@ def tool(fn=None, *, meta: dict[str, Any] | None = None, title: str | None = Non
     return _decorate
 
 _store: Store | None = None
+_project_stores: dict[str, Store] = {}
+_project: contextvars.ContextVar[str | None] = contextvars.ContextVar("uiforge_project", default=None)
+_mcp_context: contextvars.ContextVar[Any] = contextvars.ContextVar("uiforge_mcp_context", default=None)
+_store_lock = threading.Lock()
 
 
 def store() -> Store:
+    """The document store of the current call's project (tools run in parallel threads)."""
     global _store
-    if _store is None:
-        _store = Store()
-    return _store
+    name = _project.get()
+    with _store_lock:
+        if name:
+            if name not in _project_stores:
+                _project_stores[name] = Store(named_workspace(name))
+            return _project_stores[name]
+        if _store is None:
+            _store = Store()
+        return _store
 
 
 def set_store(new_store: Store | None) -> None:
@@ -731,9 +781,15 @@ def create_canvas(name: str, width: int | None = None, height: int | None = None
 def list_canvases():
     """List all canvases in the workspace (they persist between sessions)."""
     st = store()
-    return {"workspace": str(st.workspace),
-            "canvases": [{"canvas": c["id"], "name": c.get("name"), "width": c["width"], "height": c["height"],
-                          "elements": len(c["elements"])} for c in st.canvases.values()]}
+    out = {"workspace": str(st.workspace),
+           "canvases": [{"canvas": c["id"], "name": c.get("name"), "width": c["width"], "height": c["height"],
+                         "elements": len(c["elements"])} for c in st.canvases.values()]}
+    shared = [] if st.canvases else st.shared_canvas_ids()
+    if shared:
+        out["shared_canvases"] = shared
+        out["hint"] = ("this project is empty; shared_canvases live outside it - bring one in with "
+                       "duplicate_canvas('shared:<id>', new_name) only if it belongs to this project")
+    return out
 
 
 @tool
@@ -942,9 +998,13 @@ def update_canvas(canvas: str, name: str | None = None, width: int | None = None
 @tool
 def duplicate_canvas(canvas: str, new_name: str):
     """Copy a canvas with all its elements. Use it for button states (normal -> hover/pressed/disabled)
-    or size variants: duplicate, then update_element only what differs."""
+    or size variants: duplicate, then update_element only what differs.
+    canvas="shared:<id>" copies one from the shared workspace into this project, with its theme and instances."""
     st = store()
-    clone = st.duplicate_canvas(st.get(canvas), new_name)
+    if canvas.startswith("shared:"):
+        clone = st.copy_from_shared(canvas.removeprefix("shared:"), new_name)
+    else:
+        clone = st.duplicate_canvas(st.get(canvas), new_name)
     return {"canvas": clone["id"], "elements": [e["id"] for e in clone["elements"]]}
 
 
@@ -3498,8 +3558,9 @@ def _poses(c: dict, anim: dict, times: list[float], scale: float, include_backgr
     if workers == 1:
         done = [one(t) for t in times]
     else:
+        ctx = contextvars.copy_context()  # worker threads must see the same project
         with ThreadPoolExecutor(workers) as pool:
-            done = list(pool.map(one, times))
+            done = list(pool.map(lambda t: ctx.copy().run(one, t), times))
     return [img for img, _ in done], [w for _, warns in done for w in warns]
 
 
@@ -5570,6 +5631,7 @@ def open_studio(canvas: str | None = None, background: str = "checker",
         "layers": len(snap.get("layers") or []),
         "states": snap.get("states") or [],
         "animations": [a["name"] for a in (snap.get("animations") or [])],
+        **({"project": _project.get()} if _project.get() else {}),
     }
 
 

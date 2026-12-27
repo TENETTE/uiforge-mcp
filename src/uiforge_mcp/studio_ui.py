@@ -19,12 +19,12 @@ import sys
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from .live import LocalHandler, LocalHTTPServer
 
 _ASSETS_DIR = Path(__file__).parent / "ui_assets"
 _FONTS_DIR = Path(__file__).parent / "assets" / "fonts"
@@ -136,14 +136,6 @@ def launch_ui_window(url: str, app_window: bool = False) -> str:
     return "browser"
 
 
-class _QuietHTTPServer(ThreadingHTTPServer):
-    def handle_error(self, request, client_address) -> None:
-        exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-            return
-        super().handle_error(request, client_address)
-
-
 class StudioServer:
     """Localhost-only full Studio HTTP + SSE server supporting Human Mode and Combined Mode."""
 
@@ -155,7 +147,7 @@ class StudioServer:
         self._cond = threading.Condition()
         self._seq = 0
         self._last_canvas: str | None = None
-        self._server: ThreadingHTTPServer | None = None
+        self._server: LocalHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._watcher: threading.Thread | None = None
         self._stop_evt = threading.Event()
@@ -199,10 +191,7 @@ class StudioServer:
 
         studio = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt, *args):
-                return
-
+        class Handler(LocalHandler):
             def _send(self, code: int, ctype: str, body: bytes, cache: str = "no-store") -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
@@ -558,8 +547,7 @@ class StudioServer:
 
                 self._send_json(404, {"ok": False, "error": "Unknown endpoint"})
 
-        srv_http = _QuietHTTPServer((self.host, self.port), Handler)
-        srv_http.daemon_threads = True
+        srv_http = LocalHTTPServer.open(self.host, self.port, Handler)
         self.port = srv_http.server_address[1]
         self._server = srv_http
         self._stop_evt.clear()

@@ -13,7 +13,7 @@ def _cpu(monkeypatch):
 
 def test_gpu_switch_off_forces_cpu(monkeypatch):
     monkeypatch.setenv("UIFORGE_MCP_GPU", "0")
-    gpu._cupy.cache_clear()
+    gpu.select_backend(None)  # drop an override left by another test
     try:
         assert not gpu.available() and gpu.module_for(10**9) is np
         assert gpu.info()["gpu"] is False

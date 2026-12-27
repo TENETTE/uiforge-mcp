@@ -27,7 +27,7 @@
 - [configs/README.md](configs/README.md): Multi-mode launch & provider-neutral MCP setup templates (OpenCode, Codex, Claude Code, VS Code, Visual Studio, Antigravity, Cursor, Windsurf, ChatGPT HTTP).
 - [docs/GUIDE.md](docs/GUIDE.md): Complete technical reference (Turkish).
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): Verified 2026 runtime, engine, GPU, and client matrix.
-- [skill/uiforge-mcp/SKILL.md](skill/uiforge-mcp/SKILL.md): AI agent UI craft guide.
+- [skill/uiforge-mcp/SKILL.md](skill/uiforge-mcp/SKILL.md): AI agent UI craft guide (details in `references/`).
 - [SECURITY.md](SECURITY.md): Security model, HTTP Bearer auth, export sandboxing, AST safety.
 - [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md): Dependency & bundled SIL OFL-1.1 font audit.
 - [CONTRIBUTING.md](CONTRIBUTING.md): Contributor guidelines and architecture rules.

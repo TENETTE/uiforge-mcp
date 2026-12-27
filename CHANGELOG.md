@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Parallel projects and sessions (`store.py`, `server.py`):**
+  - Every project folder now has its own workspace; before, all projects without `.uiforge/` shared the canvases, theme and exports of `~/UIForge`. Linked Git worktrees use their main checkout's workspace.
+  - Servers without a project folder (chat apps, remote HTTP) offer an optional `project` argument on every tool.
+  - Each operation runs under a workspace lock between threads and processes. Before, two sessions editing one canvas silently lost elements.
+  - `undo` can no longer erase another session's edit, and versions saved by another session are no longer overwritten.
+  - `duplicate_canvas("shared:<id>", name)` copies a canvas from `~/UIForge` with its instances and missing theme entries; `list_canvases` lists them while a project is empty.
+- **Studio & live preview:** two projects can no longer listen on the same port on Windows (a busy port falls back to a free one), and requests from other websites are refused.
+- **Fixes:** `export_animation` progress notifications work again on MCP SDK 2.x; `--workspace` replaces an already opened store.
+- **Skill:** split into a short `SKILL.md` and four `references/` files read on demand; corrected standalone `add_grid` / `add_stack` examples.
+
 - **Built-in Low-Token Shrunk MCP Schemas by Default (`server.py`, `cli.py`):**
   - Made compact descriptions + Pydantic JSON Schema metadata stripping (`_shrink_schema`, removing redundant auto-generated `"title"`, `"additionalProperties": true`, and `"default": null` while preserving every parameter name including `title`) the **direct default** for all 110 tools (~58% smaller out of the box: `~17.4K` tokens vs `~41.5K` verbose, with zero `--compact` flag needed; `--compact` retained silently for backwards compatibility).
 - **Round-4 Blind AI Dark-Fantasy RPG Audit Fixes (14 Fixes):**

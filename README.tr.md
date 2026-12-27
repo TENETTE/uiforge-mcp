@@ -73,7 +73,18 @@ uiforge-mcp mcp --toolset game   # full (varsayılan) | game | desktop | web | c
 
 ## Üç Çalışma Modu
 
-Üç mod da **birebir aynı MCP'den bağımsız çekirdek motoru** (`core.py` + `store.py`) ve aynı `.uiforge/` (veya `~/UIForge`) çalışma alanını atomik JSON eşitlemeyle (`mkstemp` + `fsync` + `os.replace`) paylaşır.
+Üç mod da **birebir aynı MCP'den bağımsız çekirdek motoru** (`core.py` + `store.py`) ve aynı proje çalışma alanını atomik JSON eşitlemeyle (`mkstemp` + `fsync` + `os.replace`) paylaşır.
+
+**Paralel projeler birbirine karışmaz.** Her proje klasörünün canvasları, teması, metin tabloları ve çıktıları ayrıdır; aynı projedeki birden çok oturum kilitle sırayla yazar, hiçbir değişiklik kaybolmaz:
+
+| Server'ın başladığı yer | Çalışma alanı |
+| --- | --- |
+| `UIFORGE_MCP_DIR` / `--workspace` verilmiş | tam olarak o klasör |
+| İçinde `.uiforge/` olan proje | `<proje>/.uiforge` (repo ile commit edilebilir) |
+| Diğer proje klasörleri (Git worktree'ler ana kopyayla ortaktır) | `~/UIForge/workspaces/<proje>-<id>` |
+| Proje yok (sohbet uygulamaları, uzak HTTP) | `~/UIForge` ya da araçların `project` parametresiyle çağrı başına `~/UIForge/workspaces/<ad>` |
+
+Bu ayrımdan önceki canvaslar `~/UIForge` içinde durur; `duplicate_canvas("shared:<id>", "<id>")` birini geçerli projeye kopyalar.
 
 | Mod | Komut | Ne Yapar | MCP Gerekli mi? |
 | --- | --- | --- | :---: |

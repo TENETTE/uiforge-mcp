@@ -66,15 +66,20 @@ def _system_font_dirs() -> list[Path]:
 class FontLibrary:
     """Indexes font files by family name. System fonts are scanned lazily."""
 
-    def __init__(self, user_dir: Path | None = None):
+    def __init__(self, user_dir: Path | None = None, shared_dir: Path | None = None):
         self.user_dir = user_dir
+        self.shared_dir = shared_dir
         self._index: dict[str, list[dict]] = {}
         self._display: dict[str, str] = {}
         self._sources: dict[str, str] = {}
         self._system_scanned = False
         self._scan(BUNDLED_DIR, "bundled")
-        if user_dir and user_dir.is_dir():
-            self._scan(user_dir, "user")
+        self._scan_user()
+
+    def _scan_user(self) -> None:
+        for folder in (self.user_dir, self.shared_dir):
+            if folder:
+                self._scan(folder, "user")
 
     def _scan(self, root: Path, source: str) -> None:
         if not root.is_dir():
@@ -130,8 +135,7 @@ class FontLibrary:
                 del self._index[key]
                 self._display.pop(key, None)
                 self._sources.pop(key, None)
-        if self.user_dir and self.user_dir.is_dir():
-            self._scan(self.user_dir, "user")
+        self._scan_user()
 
     def families(self, include_system: bool = False) -> list[dict]:
         if include_system:

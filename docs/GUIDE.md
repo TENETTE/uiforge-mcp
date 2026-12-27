@@ -54,7 +54,8 @@ UIForge, tek bir **MCP'den bağımsız çekirdek motor** (`core.py`, `store.py`,
 ## 4. Dosyalar Nereye Kaydedilir?
 
 - Proje kökünde `.uiforge/` klasörü varsa UIForge **otomatik olarak** orayı kullanır (Git diff dostu, sıralı JSON).
-- Yoksa varsayılan çalışma klasörü `~/UIForge` veya `UIFORGE_MCP_DIR` ortam değişkeni / `--workspace` parametresidir.
+- Yoksa her proje klasörü kendi alanını alır: `~/UIForge/workspaces/<proje>-<id>`. `UIFORGE_MCP_DIR` / `--workspace` bunu ezer; proje klasörü olmayan sohbet uygulamaları `~/UIForge` ve araçlardaki `project` parametresini kullanır.
+- Aynı projede birden çok oturum çalışabilir: her işlem çalışma alanı kilidini (`.lock`) alır, değişiklik kaybolmaz. Studio portu doluysa boş bir porta geçer; gerçek adresi sonuçtan oku.
 
 | Klasör / Dosya | İçerik |
 | --- | --- |
